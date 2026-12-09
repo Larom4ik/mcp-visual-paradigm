@@ -4,13 +4,9 @@ __pycache__/
 .venv/
 venv/
 *.xmi
-!test_model.xmi
-!enterprise_system.xmi
+*.png
+*.vpp
 .idea/
 .vscode/
-*.vpp
-1/
 plugin/bin/
 plugin/dist/
-test_showcase.py
-test_plugin_server.py
