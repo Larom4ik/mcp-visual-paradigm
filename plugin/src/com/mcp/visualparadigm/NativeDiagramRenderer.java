@@ -293,22 +293,23 @@ public final class NativeDiagramRenderer {
 
         Map<String, IModelElement> modelById = new LinkedHashMap<String, IModelElement>();
         Map<String, IShapeUIModel> shapeById = new LinkedHashMap<String, IShapeUIModel>();
+        Map<String, String> parentById = new LinkedHashMap<String, String>();
         boolean hasContainerNesting = false;
 
         if ("ClassDiagram".equalsIgnoreCase(dType)) {
-            hasContainerNesting = renderClassDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+            hasContainerNesting = renderClassDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle);
         } else if ("ERDiagram".equalsIgnoreCase(dType)) {
             renderERDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
         } else if ("UseCaseDiagram".equalsIgnoreCase(dType)) {
-            hasContainerNesting = renderUseCaseDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+            hasContainerNesting = renderUseCaseDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle);
         } else if ("StateDiagram".equalsIgnoreCase(dType)) {
             hasContainerNesting = renderStateDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
         } else if ("ActivityDiagram".equalsIgnoreCase(dType)) {
             hasContainerNesting = renderActivityDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
         } else if ("DeploymentDiagram".equalsIgnoreCase(dType)) {
-            hasContainerNesting = renderDeploymentDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+            hasContainerNesting = renderDeploymentDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle);
         } else if ("ComponentDiagram".equalsIgnoreCase(dType)) {
-            hasContainerNesting = renderComponentDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+            hasContainerNesting = renderComponentDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle);
         } else if ("SequenceDiagram".equalsIgnoreCase(dType)) {
             renderSequenceDiagram(dm, diagram, spec);
             hasContainerNesting = true; // Sequence diagrams manage their own vertical timeline layout
@@ -322,6 +323,11 @@ public final class NativeDiagramRenderer {
 
         // Apply VP native auto-layout + orthogonal connector routing + label layout
         applyNativeLayout(dm, diagram, dType, layoutMode, connStyleName, hasContainerNesting);
+
+        // Enforce strict Z-order (outermost containers at back, nested children & leaves in front)
+        if (!parentById.isEmpty()) {
+            fixContainerZOrder(shapeById, parentById);
+        }
 
         return diagram;
     }
@@ -368,6 +374,7 @@ public final class NativeDiagramRenderer {
             Map<String, Object> spec,
             Map<String, IModelElement> modelById,
             Map<String, IShapeUIModel> shapeById,
+            Map<String, String> parentById,
             int connStyle
     ) {
         IModelElementFactory factory = IModelElementFactory.instance();
@@ -380,8 +387,7 @@ public final class NativeDiagramRenderer {
         for (Map<String, Object> p : packages) {
             String id = SimpleJson.str(p, "id", SimpleJson.str(p, "name", ""));
             String name = SimpleJson.str(p, "name", "Package");
-            IPackage pkg = factory.createPackage();
-            pkg.setName(name);
+            IPackage pkg = createUniquePackage(factory, name);
             setDoc(pkg, SimpleJson.str(p, "description", ""));
             pkgModels.put(id, pkg);
             modelById.put(id, pkg);
@@ -393,6 +399,7 @@ public final class NativeDiagramRenderer {
             String parentId = SimpleJson.str(p, "parent_id", "");
             if (!parentId.isEmpty() && pkgModels.containsKey(parentId) && pkgModels.containsKey(id)) {
                 pkgModels.get(parentId).addChild(pkgModels.get(id));
+                parentById.put(id, parentId);
             }
         }
 
@@ -474,11 +481,13 @@ public final class NativeDiagramRenderer {
 
             if (!pkgId.isEmpty() && shapeById.containsKey(pkgId)) {
                 shapeById.get(pkgId).addChild(shape);
+                parentById.put(id, pkgId);
             }
         }
 
-        // Re-fit package container bounds around fitted child classes
-        refitContainers(packages, classes, shapeById, "package_id", 36, 30, 25);
+        // Re-fit package container bounds tightly around fitted child classes (deepest first)
+        refitContainers(packages, classes, shapeById, "package_id", 32, 20, 18);
+        fixContainerZOrder(shapeById, parentById);
 
         // 3. Relations
         for (Map<String, Object> r : relations) {
@@ -596,6 +605,7 @@ public final class NativeDiagramRenderer {
                 String typeName = SimpleJson.str(c, "type_name", SimpleJson.str(c, "type", "varchar"));
                 int vpTypeInt = SimpleJson.num(c, "vp_type", 27);
                 int length = SimpleJson.num(c, "length", 0);
+                int scale = SimpleJson.num(c, "scale", 0);
 
                 boolean isPk = SimpleJson.bool(c, "is_pk", false);
                 boolean isNullable = !isPk && SimpleJson.bool(c, "is_nullable", true);
@@ -603,13 +613,14 @@ public final class NativeDiagramRenderer {
 
                 boolean typed = false;
                 try {
-                    typed = col.setType(typeName, length, 0);
+                    typed = col.setType(typeName, length, scale);
                 } catch (Throwable ignored) {}
                 if (!typed) {
                     try {
                         col.setType(vpTypeInt);
                         col.setTypeName(typeName);
                         if (length > 0) col.setLength(length);
+                        if (scale > 0) col.setScale(scale);
                     } catch (Throwable ignored) {}
                 }
                 col.setPrimaryKey(isPk);
@@ -630,7 +641,8 @@ public final class NativeDiagramRenderer {
             shapeById.put(id, shape);
         }
 
-        // Foreign Key relationships
+        // Foreign Key relationships (track bound FKs and strip any VP auto-generated duplicate columns)
+        java.util.Set<IDBColumn> usedFkCols = new java.util.HashSet<IDBColumn>();
         for (Map<String, Object> r : relations) {
             String srcId = SimpleJson.str(r, "source_id", "");
             String tgtId = SimpleJson.str(r, "target_id", "");
@@ -670,14 +682,23 @@ public final class NativeDiagramRenderer {
                 toMult = "0..*";
             }
 
-            // Detect identifying FK (child FK column is also PK) and bind exact column
+            // Detect identifying FK (child FK column is also PK) and bind exact existing column
             IDBColumn parentPk = findPrimaryKeyColumn(colsByTableId.get(parentId), colSpecsByTableId.get(parentId));
             IDBColumn childFk = findMatchingForeignKeyColumn(
                     parentT.getName(),
+                    parentPk != null ? parentPk.getName() : "",
                     colsByTableId.get(childId),
-                    colSpecsByTableId.get(childId)
+                    colSpecsByTableId.get(childId),
+                    usedFkCols
             );
             boolean identifying = (childFk != null && childFk.isPrimaryKey());
+
+            // Snapshot child columns before creating FK so any VP auto-generated duplicate column can be removed
+            java.util.Set<IDBColumn> existingChildCols = new java.util.HashSet<IDBColumn>();
+            IDBColumn[] beforeArr = childT.toDBColumnArray();
+            if (beforeArr != null) {
+                for (IDBColumn c : beforeArr) existingChildCols.add(c);
+            }
 
             IDBForeignKey fk = factory.createDBForeignKey();
             fk.setFrom(parentT);
@@ -689,6 +710,7 @@ public final class NativeDiagramRenderer {
             setDoc(fk, SimpleJson.str(r, "description", ""));
 
             if (childFk != null && parentPk != null) {
+                usedFkCols.add(childFk);
                 try {
                     IDBForeignKeyConstraint constraint = factory.createDBForeignKeyConstraint();
                     constraint.setForeignKey(fk);
@@ -699,6 +721,22 @@ public final class NativeDiagramRenderer {
 
             IDiagramElement conn = dm.createConnector(diagram, fk, parentS, childS, null);
             styleConnector(conn, connStyle, "", false);
+
+            // Remove any duplicate auto-generated FK columns VP appended when we already bound childFk
+            if (childFk != null) {
+                IDBColumn[] afterArr = childT.toDBColumnArray();
+                if (afterArr != null) {
+                    for (IDBColumn c : afterArr) {
+                        if (!existingChildCols.contains(c)) {
+                            try {
+                                childT.removeDBColumn(c);
+                                c.delete();
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+                fitLeafShape(childS);
+            }
         }
     }
 
@@ -712,22 +750,51 @@ public final class NativeDiagramRenderer {
         return cols.isEmpty() ? null : cols.get(0);
     }
 
-    private static IDBColumn findMatchingForeignKeyColumn(String parentName, List<IDBColumn> childCols, List<Map<String, Object>> childSpecs) {
+    private static IDBColumn findMatchingForeignKeyColumn(
+            String parentName,
+            String parentPkName,
+            List<IDBColumn> childCols,
+            List<Map<String, Object>> childSpecs,
+            java.util.Set<IDBColumn> usedFkCols
+    ) {
         if (childCols == null || childSpecs == null) return null;
         String pLower = (parentName != null ? parentName.toLowerCase() : "");
-        String pSingular = pLower.endsWith("s") && pLower.length() > 2 ? pLower.substring(0, pLower.length() - 1) : pLower;
-        IDBColumn fallbackFk = null;
+        String pkLower = (parentPkName != null ? parentPkName.toLowerCase() : "");
+        List<String> stems = new ArrayList<String>();
+        for (String src : new String[]{pkLower, pLower}) {
+            for (String tok : src.split("[\\s_\\-]+")) {
+                tok = tok.trim();
+                if (tok.length() < 3 || "id".equals(tok)) continue;
+                int stemLen = tok.length() >= 5 ? Math.min(5, tok.length() - 1) : tok.length();
+                stems.add(tok.substring(0, stemLen));
+            }
+        }
+
+        IDBColumn fallbackUnused = null;
+        IDBColumn bestMatch = null;
+        int bestScore = 0;
 
         for (int i = 0; i < childCols.size() && i < childSpecs.size(); i++) {
             boolean isFk = SimpleJson.bool(childSpecs.get(i), "is_fk", false);
             if (!isFk) continue;
-            if (fallbackFk == null) fallbackFk = childCols.get(i);
-            String cName = childCols.get(i).getName() != null ? childCols.get(i).getName().toLowerCase() : "";
-            if ((!pSingular.isEmpty() && cName.contains(pSingular)) || (!pLower.isEmpty() && cName.contains(pLower))) {
-                return childCols.get(i);
+            IDBColumn col = childCols.get(i);
+            if (usedFkCols.contains(col)) continue;
+            if (fallbackUnused == null) fallbackUnused = col;
+
+            String cName = col.getName() != null ? col.getName().toLowerCase() : "";
+            if (!pkLower.isEmpty() && cName.equals(pkLower)) {
+                return col;
+            }
+            int score = 0;
+            for (String stem : stems) {
+                if (cName.contains(stem)) score++;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestMatch = col;
             }
         }
-        return fallbackFk;
+        return bestMatch != null ? bestMatch : fallbackUnused;
     }
 
     // ---------------------------------------------------------
@@ -739,6 +806,7 @@ public final class NativeDiagramRenderer {
             Map<String, Object> spec,
             Map<String, IModelElement> modelById,
             Map<String, IShapeUIModel> shapeById,
+            Map<String, String> parentById,
             int connStyle
     ) {
         IModelElementFactory factory = IModelElementFactory.instance();
@@ -749,18 +817,16 @@ public final class NativeDiagramRenderer {
 
         ISystem sysModel = null;
         IShapeUIModel sysShape = null;
+        String sysId = "";
         List<String> enclosedIds = new ArrayList<String>();
         if (sbSpec != null) {
+            sysId = SimpleJson.str(sbSpec, "id", "system_boundary");
             sysModel = factory.createSystem();
             sysModel.setName(SimpleJson.str(sbSpec, "name", "System"));
             sysShape = (IShapeUIModel) dm.createDiagramElement(diagram, sysModel);
             applyHintBounds(sysShape, sbSpec, 280, 30, 620, 480);
             try {
-                Color bg = new Color(246, 250, 255);
-                sysShape.setBackground(bg);
-                if (sysShape.getFillColor() != null) {
-                    sysShape.getFillColor().setColor1(bg, true);
-                }
+                // Keep Visual Paradigm's native sky-blue System Boundary fill; only align caption at top inside
                 if (sysShape instanceof ISystemUIModel) {
                     ((ISystemUIModel) sysShape).setCaptionAlignment(ISystemUIModel.INNER_TOP);
                 }
@@ -768,8 +834,8 @@ public final class NativeDiagramRenderer {
                 sysShape.setRequestResetCaptionSize(true);
             } catch (Throwable ignored) {}
             enclosedIds = SimpleJson.listOfStrings(sbSpec, "use_case_ids");
-            modelById.put(SimpleJson.str(sbSpec, "id", "system_boundary"), sysModel);
-            shapeById.put(SimpleJson.str(sbSpec, "id", "system_boundary"), sysShape);
+            modelById.put(sysId, sysModel);
+            shapeById.put(sysId, sysShape);
         }
 
         for (Map<String, Object> a : actors) {
@@ -807,6 +873,7 @@ public final class NativeDiagramRenderer {
 
             if (insideBoundary && sysShape != null) {
                 sysShape.addChild(shape);
+                parentById.put(id, sysId);
                 enclosedShapes.add(shape);
             }
         }
@@ -1195,6 +1262,7 @@ public final class NativeDiagramRenderer {
             Map<String, Object> spec,
             Map<String, IModelElement> modelById,
             Map<String, IShapeUIModel> shapeById,
+            Map<String, String> parentById,
             int connStyle
     ) {
         IModelElementFactory factory = IModelElementFactory.instance();
@@ -1226,6 +1294,7 @@ public final class NativeDiagramRenderer {
             String parentId = SimpleJson.str(n, "parent_id", "");
             if (!parentId.isEmpty() && nodeModels.containsKey(parentId) && nodeModels.containsKey(id)) {
                 nodeModels.get(parentId).addChild(nodeModels.get(id));
+                parentById.put(id, parentId);
             }
         }
 
@@ -1269,8 +1338,11 @@ public final class NativeDiagramRenderer {
 
             if (!hostId.isEmpty() && shapeById.containsKey(hostId)) {
                 shapeById.get(hostId).addChild(shape);
+                parentById.put(id, hostId);
             }
         }
+
+        fixContainerZOrder(shapeById, parentById);
 
         // Relations (CommunicationPath & Deployment)
         for (Map<String, Object> r : relations) {
@@ -1313,6 +1385,7 @@ public final class NativeDiagramRenderer {
             Map<String, Object> spec,
             Map<String, IModelElement> modelById,
             Map<String, IShapeUIModel> shapeById,
+            Map<String, String> parentById,
             int connStyle
     ) {
         IModelElementFactory factory = IModelElementFactory.instance();
@@ -1331,12 +1404,13 @@ public final class NativeDiagramRenderer {
 
             IModelElement model;
             if ("Interface".equalsIgnoreCase(cType)) {
-                IInterface iface = factory.createInterface();
+                // On ComponentDiagram, IClass + stereotype "Interface" renders reliably across VP 14-18+
+                IClass iface = factory.createClass();
                 iface.setName(name);
+                iface.addStereotype("Interface");
                 model = iface;
             } else if ("Package".equalsIgnoreCase(cType)) {
-                IPackage pkg = factory.createPackage();
-                pkg.setName(name);
+                IPackage pkg = createUniquePackage(factory, name);
                 model = pkg;
             } else {
                 IComponent comp = factory.createComponent();
@@ -1363,15 +1437,23 @@ public final class NativeDiagramRenderer {
             String parentId = SimpleJson.str(c, "parent_id", "");
             if (!parentId.isEmpty() && compModels.containsKey(parentId) && compModels.containsKey(id)) {
                 compModels.get(parentId).addChild(compModels.get(id));
+                parentById.put(id, parentId);
                 hasNesting = true;
             }
         }
 
         // Pass 3: create shapes
+        List<Map<String, Object>> containerSpecs = new ArrayList<Map<String, Object>>();
+        List<Map<String, Object>> leafSpecs = new ArrayList<Map<String, Object>>();
         for (Map<String, Object> c : components) {
             String id = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
-            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, compModels.get(id));
-            applyHintBounds(shape, c, 80, 80, 200, 68);
+            IModelElement m = compModels.get(id);
+            IDiagramElement rawElem = (m != null) ? dm.createDiagramElement(diagram, m) : null;
+            if (!(rawElem instanceof IShapeUIModel)) {
+                continue;
+            }
+            IShapeUIModel shape = (IShapeUIModel) rawElem;
+            applyHintBounds(shape, c, 80, 80, 170, 56);
             boolean isParent = false;
             for (Map<String, Object> other : components) {
                 if (id.equals(SimpleJson.str(other, "parent_id", ""))) {
@@ -1381,17 +1463,24 @@ public final class NativeDiagramRenderer {
             }
             if (!isParent) {
                 fitLeafShape(shape);
+                leafSpecs.add(c);
+            } else {
+                containerSpecs.add(c);
             }
             shapeById.put(id, shape);
         }
 
-        // Pass 4: attach nested child shapes
+        // Pass 4: attach nested child shapes, refit containers tightly, and enforce Z-order
         for (Map<String, Object> c : components) {
             String id = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
             String parentId = SimpleJson.str(c, "parent_id", "");
             if (!parentId.isEmpty() && shapeById.containsKey(parentId) && shapeById.containsKey(id)) {
                 shapeById.get(parentId).addChild(shapeById.get(id));
             }
+        }
+        if (!containerSpecs.isEmpty()) {
+            refitContainers(containerSpecs, leafSpecs, shapeById, "parent_id", 36, 20, 18);
+            fixContainerZOrder(shapeById, parentById);
         }
 
         // Pass 5: relations
@@ -1672,6 +1761,65 @@ public final class NativeDiagramRenderer {
         } catch (Throwable ignored) {}
     }
 
+    private static IPackage createUniquePackage(IModelElementFactory factory, String name) {
+        IPackage pkg = factory.createPackage();
+        pkg.setName(name);
+        // If VP silently rejects a duplicate root package name from a previous render, reuse or force unique display
+        if (name != null && !name.isEmpty() && !name.equals(pkg.getName())) {
+            try {
+                IProject proj = ApplicationManager.instance().getProjectManager().getProject();
+                if (proj != null) {
+                    IModelElement[] existing = proj.toModelElementArray(IModelElementFactory.MODEL_TYPE_PACKAGE);
+                    if (existing != null) {
+                        for (IModelElement el : existing) {
+                            if (el instanceof IPackage && el != pkg && name.equals(el.getName()) && el.getParent() == null) {
+                                // Only delete stale empty/unreferenced duplicates or reuse cleanly
+                                IDiagramElement[] views = el.getDiagramElements();
+                                if (views == null || views.length == 0) {
+                                    el.delete();
+                                    pkg.setName(name);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return pkg;
+    }
+
+    private static void fixContainerZOrder(Map<String, IShapeUIModel> shapeById, Map<String, String> parentById) {
+        if (shapeById == null || shapeById.isEmpty()) return;
+        Map<String, Integer> depthMap = new LinkedHashMap<String, Integer>();
+        int maxDepth = 0;
+        for (String id : shapeById.keySet()) {
+            int d = 0;
+            String curr = id;
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            while (curr != null && parentById.containsKey(curr) && !seen.contains(curr)) {
+                seen.add(curr);
+                curr = parentById.get(curr);
+                d++;
+            }
+            depthMap.put(id, Integer.valueOf(d));
+            if (d > maxDepth) maxDepth = d;
+        }
+        // Bring shapes to front in strictly ascending nesting depth (roots first -> sub-containers -> leaves on top)
+        for (int level = 0; level <= maxDepth; level++) {
+            for (Map.Entry<String, Integer> entry : depthMap.entrySet()) {
+                if (entry.getValue().intValue() == level) {
+                    IShapeUIModel s = shapeById.get(entry.getKey());
+                    if (s != null) {
+                        try {
+                            s.bringToFront();
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        }
+    }
+
     private static void refitContainers(
             List<Map<String, Object>> containers,
             List<Map<String, Object>> children,
@@ -1681,8 +1829,33 @@ public final class NativeDiagramRenderer {
             int padX,
             int padY
     ) {
-        for (int i = containers.size() - 1; i >= 0; i--) {
-            Map<String, Object> c = containers.get(i);
+        // Compute container nesting depth so innermost sub-packages always refit BEFORE their outer parents
+        Map<String, String> cParent = new LinkedHashMap<String, String>();
+        for (Map<String, Object> c : containers) {
+            String cid = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
+            String pid = SimpleJson.str(c, "parent_id", "");
+            if (!pid.isEmpty()) cParent.put(cid, pid);
+        }
+        List<Map<String, Object>> ordered = new ArrayList<Map<String, Object>>(containers);
+        java.util.Collections.sort(ordered, new java.util.Comparator<Map<String, Object>>() {
+            private int depthOf(Map<String, Object> m) {
+                int d = 0;
+                String curr = SimpleJson.str(m, "id", SimpleJson.str(m, "name", ""));
+                java.util.Set<String> seen = new java.util.HashSet<String>();
+                while (cParent.containsKey(curr) && !seen.contains(curr)) {
+                    seen.add(curr);
+                    curr = cParent.get(curr);
+                    d++;
+                }
+                return d;
+            }
+            @Override
+            public int compare(Map<String, Object> a, Map<String, Object> b) {
+                return Integer.compare(depthOf(b), depthOf(a)); // deepest first
+            }
+        });
+
+        for (Map<String, Object> c : ordered) {
             String cid = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
             IShapeUIModel cShape = shapeById.get(cid);
             if (cShape == null) continue;

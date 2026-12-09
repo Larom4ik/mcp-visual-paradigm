@@ -185,12 +185,16 @@ def parse_er_column(item: Any) -> dict[str, Any]:
     ).strip()
 
     length = None
-    len_m = re.search(r"\((\d+)(?:,\s*\d+)?\)", type_part)
+    scale = None
+    len_m = re.search(r"\((\d+)(?:\s*,\s*(\d+))?\)", type_part)
     if len_m:
         try:
             length = int(len_m.group(1))
+            if len_m.group(2):
+                scale = int(len_m.group(2))
         except ValueError:
             length = None
+            scale = None
         type_part = re.sub(r"\([^)]*\)", "", type_part).strip()
 
     col_type = type_part or "varchar"
@@ -198,6 +202,7 @@ def parse_er_column(item: Any) -> dict[str, Any]:
         "name": col_name,
         "type": col_type,
         "length": length,
+        "scale": scale,
         "is_pk": is_pk,
         "is_fk": is_fk,
         "is_unique": False if is_pk else is_unique,
@@ -206,13 +211,13 @@ def parse_er_column(item: Any) -> dict[str, Any]:
 
 
 def parse_er_relation(item: Any) -> dict[str, Any]:
-    """Parse either a dict or shorthand like 'users 1:N orders' / 'order_items N:1 products'."""
+    """Parse either a dict or shorthand like 'users 1:N orders' / 'Банковские счета 1:N Документ операция'."""
     if isinstance(item, dict):
         return item
     raw = str(item).strip()
-    m = re.match(r"^(\S+)\s+(1:1|1:N|N:1|M:1|M:N|N:M|1\.\.1|1\.\.N|N\.\.1|M\.\.N)\s+(\S+)$", raw, flags=re.IGNORECASE)
+    m = re.match(r"^(.+?)\s+(1:1|1:N|N:1|M:1|M:N|N:M|1\.\.1|1\.\.N|N\.\.1|M\.\.N)\s+(.+)$", raw, flags=re.IGNORECASE)
     if m:
-        return {"source": m.group(1), "type": m.group(2).upper(), "target": m.group(3)}
+        return {"source": m.group(1).strip(), "type": m.group(2).upper(), "target": m.group(3).strip()}
     return {}
 
 

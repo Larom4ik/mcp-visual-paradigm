@@ -205,6 +205,7 @@ def build_native_render_payload(
                     "vp_type": vp_int,
                     "type_name": vp_name,
                     "length": vp_len,
+                    "scale": col.scale or 0,
                     "is_pk": col.is_pk,
                     "is_fk": col.is_fk,
                     "is_nullable": col.is_nullable,

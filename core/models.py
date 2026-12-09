@@ -107,6 +107,7 @@ class ColumnModel(BaseNode):
     is_fk: bool = Field(default=False, description="Flag indicating Foreign Key constraint")
     is_unique: bool = Field(default=False, description="Flag indicating Unique constraint")
     length: Optional[int] = Field(default=None, description="Optional length or precision (e.g. 255)")
+    scale: Optional[int] = Field(default=None, description="Optional numeric scale (e.g. 2 for numeric(15, 2))")
     is_nullable: bool = Field(default=True, description="Whether column allows NULL values")
 
     @model_validator(mode="before")

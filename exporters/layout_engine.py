@@ -83,9 +83,9 @@ class NodePlacement:
 class BoundingBoxCalculator:
     """Calculates dynamic dimensions for classes, entities, and nested packages bottom-up."""
 
-    HEADER_OFFSET = 36  # Visual Paradigm package tab/header height
-    PADDING_X = 30      # Inner horizontal padding
-    PADDING_Y = 25      # Inner vertical padding
+    HEADER_OFFSET = 32  # Visual Paradigm package tab/header height
+    PADDING_X = 20      # Inner horizontal padding
+    PADDING_Y = 18      # Inner vertical padding
 
     @staticmethod
     def calculate_class_dimension(node: ClassNode) -> tuple[int, int]:
@@ -103,8 +103,8 @@ class BoundingBoxCalculator:
             lines.append(f"+ {m.name}({param_str}): {getattr(m, 'return_type', 'void')}")
 
         max_len = max(len(line) for line in lines) if lines else 10
-        calc_width = max(200, int(max_len * 8.5) + 36)
-        calc_height = max(80, 42 + 20 * attr_count + 20 * method_count)
+        calc_width = max(170, int(max_len * 6.4) + 26)
+        calc_height = max(72, 38 + 18 * attr_count + 18 * method_count)
         return calc_width, calc_height
 
     @staticmethod
@@ -121,8 +121,8 @@ class BoundingBoxCalculator:
             lines.append(f"+ {col.name}: {type_str}{pk_suffix}{fk_suffix}")
 
         max_len = max(len(line) for line in lines) if lines else 10
-        calc_width = max(220, int(max_len * 8.8) + 40)
-        calc_height = max(90, 48 + 20 * col_count)
+        calc_width = max(195, int(max_len * 6.8) + 34)
+        calc_height = max(80, 42 + 18 * col_count)
         return calc_width, calc_height
 
     @classmethod
@@ -198,7 +198,13 @@ class HierarchicalClassLayout:
         classes_max_y = 0
 
         if pkg_classes:
-            cols = max(2, int(math.ceil(math.sqrt(len(pkg_classes))))) if len(pkg_classes) > 1 else 1
+            # Prefer clean single vertical column for <=5 classes (no wide half-empty boxes)
+            if len(pkg_classes) <= 5:
+                cols = 1
+            elif len(pkg_classes) <= 10:
+                cols = 2
+            else:
+                cols = 3
             num_rows = int(math.ceil(len(pkg_classes) / cols))
             dims = [BoundingBoxCalculator.calculate_class_dimension(c) for c in pkg_classes]
 
@@ -217,19 +223,19 @@ class HierarchicalClassLayout:
             acc_x = start_cls_x
             for c in range(cols):
                 col_offsets[c] = acc_x
-                acc_x += col_widths[c] + 40
+                acc_x += col_widths[c] + 28
 
             row_offsets = [0] * num_rows
             acc_y = start_cls_y
             for r in range(num_rows):
                 row_offsets[r] = acc_y
-                acc_y += row_heights[r] + 30
+                acc_y += row_heights[r] + 24
 
             for i, cls_node in enumerate(pkg_classes):
                 col = i % cols
                 row = i // cols
                 w, h = dims[i]
-                pos_x = col_offsets[col]
+                pos_x = col_offsets[col] + (col_widths[col] - w) // 2
                 pos_y = row_offsets[row]
 
                 local_placements[cls_node.id] = NodePlacement(
@@ -249,18 +255,20 @@ class HierarchicalClassLayout:
         # 2. Layout nested child packages recursively
         child_pkgs = [state.packages[pid] for pid in pkg.child_package_ids if pid in state.packages]
         if child_pkgs:
-            sub_start_y = (classes_max_y + 40) if pkg_classes else (BoundingBoxCalculator.HEADER_OFFSET + BoundingBoxCalculator.PADDING_Y)
+            sub_start_y = (classes_max_y + 28) if pkg_classes else (BoundingBoxCalculator.HEADER_OFFSET + BoundingBoxCalculator.PADDING_Y)
             sub_col_x = BoundingBoxCalculator.PADDING_X
             sub_row_y = sub_start_y
             sub_row_max_h = 0
-            sub_cols = 2 if len(child_pkgs) >= 2 else 1
+            # Stack <=2 sub-packages vertically (e.g. pages + components inside Client);
+            # place 3+ sub-packages side-by-side (up to 3 columns)
+            sub_cols = 1 if len(child_pkgs) <= 2 else min(3, len(child_pkgs))
             sub_col_idx = 0
 
             for cpkg in child_pkgs:
                 c_placements, cw, ch = self._layout_package_subtree(cpkg.id, state)
                 if sub_col_idx >= sub_cols and sub_col_idx > 0:
                     sub_col_x = BoundingBoxCalculator.PADDING_X
-                    sub_row_y += sub_row_max_h + 40
+                    sub_row_y += sub_row_max_h + 26
                     sub_row_max_h = 0
                     sub_col_idx = 0
 
@@ -271,19 +279,19 @@ class HierarchicalClassLayout:
                     local_placements[nid] = p
 
                 sub_row_max_h = max(sub_row_max_h, ch)
-                sub_col_x += cw + 40
+                sub_col_x += cw + 28
                 sub_col_idx += 1
 
-        # 3. Calculate bounding box of this package
+        # 3. Calculate tight bounding box of this package
         if local_placements:
             min_x = min(p.x for p in local_placements.values())
             min_y = min(p.y for p in local_placements.values())
             max_x = max(p.x + p.width for p in local_placements.values())
             max_y = max(p.y + p.height for p in local_placements.values())
-            pw = max(240, (max_x - min_x) + 2 * BoundingBoxCalculator.PADDING_X)
-            ph = max(140, (max_y - min_y) + BoundingBoxCalculator.HEADER_OFFSET + 2 * BoundingBoxCalculator.PADDING_Y)
+            pw = max(190, (max_x - min_x) + 2 * BoundingBoxCalculator.PADDING_X)
+            ph = max(110, (max_y - min_y) + BoundingBoxCalculator.HEADER_OFFSET + 2 * BoundingBoxCalculator.PADDING_Y)
         else:
-            pw, ph = 240, 140
+            pw, ph = 190, 110
 
         parent_sid = f"shape_{pkg.parent_package_id}" if pkg.parent_package_id else None
         local_placements[pkg.id] = NodePlacement(
@@ -1154,11 +1162,11 @@ class ComponentArchitectureLayout:
         kids = children_map.get(comp.id, [])
         if not kids:
             if comp.component_type == "Interface":
-                w = max(140, int(len(comp.name) * 8.5) + 32)
-                h = 54
+                w = max(120, int(len(comp.name) * 6.6) + 28)
+                h = 44
             else:
-                w = max(190, int(len(comp.name) * 8.5) + 46)
-                h = 64
+                w = max(140, int(len(comp.name) * 6.8) + 40)
+                h = 54
             local[comp.id] = NodePlacement(
                 node_id=comp.id,
                 shape_id=f"shape_{comp.id}",
@@ -1170,24 +1178,72 @@ class ComponentArchitectureLayout:
             )
             return local, w, h
 
-        pad_x = 28
-        header_h = 56
-        gap_y = 22
-        inner_w = max(260, int(len(comp.name) * 9) + 60)
-        curr_y = header_h
+        pad_x = 20
+        header_h = 46
+        gap_x = 28
+        gap_y = 20
 
-        for kid in kids:
-            k_local, kw, kh = self._layout_subtree(kid, children_map)
-            inner_w = max(inner_w, kw + 2 * pad_x)
-            for nid, kp in k_local.items():
-                kp.x += pad_x
-                kp.y += curr_y
-                if nid == kid.id:
-                    kp.parent_shape_id = f"shape_{comp.id}"
-                local[nid] = kp
-            curr_y += kh + gap_y
+        # Split direct leaf children vs nested sub-containers so a package with both
+        # places direct components in a left column and nested sub-packages in a right column.
+        leaf_kids = [k for k in kids if k.id not in children_map and k.component_type != "Package"]
+        container_kids = [k for k in kids if k.id in children_map or k.component_type == "Package"]
 
-        total_h = max(130, curr_y + 18)
+        if leaf_kids and container_kids:
+            left_y = header_h
+            left_w = 0
+            left_entries: list[tuple[ComponentNode, dict[str, NodePlacement], int, int]] = []
+            for kid in leaf_kids:
+                k_local, kw, kh = self._layout_subtree(kid, children_map)
+                left_entries.append((kid, k_local, kw, kh))
+                left_w = max(left_w, kw)
+
+            for kid, k_local, kw, kh in left_entries:
+                x_off = pad_x + (left_w - kw) // 2
+                for nid, kp in k_local.items():
+                    kp.x += x_off
+                    kp.y += left_y
+                    if nid == kid.id:
+                        kp.parent_shape_id = f"shape_{comp.id}"
+                    local[nid] = kp
+                left_y += kh + gap_y
+
+            right_x = pad_x + left_w + gap_x
+            right_y = header_h
+            right_w = 0
+            for kid in container_kids:
+                k_local, kw, kh = self._layout_subtree(kid, children_map)
+                right_w = max(right_w, kw)
+                for nid, kp in k_local.items():
+                    kp.x += right_x
+                    kp.y += right_y
+                    if nid == kid.id:
+                        kp.parent_shape_id = f"shape_{comp.id}"
+                    local[nid] = kp
+                right_y += kh + gap_y
+
+            inner_w = max(int(len(comp.name) * 7.2) + 50, pad_x + left_w + gap_x + right_w + pad_x)
+            total_h = max(120, max(left_y, right_y) + 6)
+        else:
+            entries: list[tuple[ComponentNode, dict[str, NodePlacement], int, int]] = []
+            max_kid_w = 0
+            for kid in kids:
+                k_local, kw, kh = self._layout_subtree(kid, children_map)
+                entries.append((kid, k_local, kw, kh))
+                max_kid_w = max(max_kid_w, kw)
+
+            inner_w = max(190, int(len(comp.name) * 7.2) + 50, max_kid_w + 2 * pad_x)
+            curr_y = header_h
+            for kid, k_local, kw, kh in entries:
+                x_off = (inner_w - kw) // 2
+                for nid, kp in k_local.items():
+                    kp.x += x_off
+                    kp.y += curr_y
+                    if nid == kid.id:
+                        kp.parent_shape_id = f"shape_{comp.id}"
+                    local[nid] = kp
+                curr_y += kh + gap_y
+            total_h = max(120, curr_y + 6)
+
         local[comp.id] = NodePlacement(
             node_id=comp.id,
             shape_id=f"shape_{comp.id}",
@@ -1229,8 +1285,14 @@ class ComponentArchitectureLayout:
                 rs = _root_of(rel.source_id)
                 rt = _root_of(rel.target_id)
                 if rs in root_ids and rt in root_ids and rs != rt:
-                    if depth[rt] < depth[rs] + 1 and depth[rs] + 1 <= len(roots):
-                        depth[rt] = depth[rs] + 1
+                    # For Realization (Provider ..|> Interface), place Interface before Provider
+                    # so flow reads left-to-right: Consumer -> Interface -> Provider -> Database
+                    if rel.type == "Realization":
+                        upstream, downstream = rt, rs
+                    else:
+                        upstream, downstream = rs, rt
+                    if depth[downstream] < depth[upstream] + 1 and depth[upstream] + 1 <= len(roots):
+                        depth[downstream] = depth[upstream] + 1
                         changed = True
             if not changed:
                 break

@@ -317,6 +317,7 @@ def _populate_erd(spec: dict[str, Any], warnings: list[str]) -> None:
                     name=cname,
                     type=str(c.get("type", "varchar")).strip(),
                     length=c.get("length"),
+                    scale=c.get("scale"),
                     is_pk=is_pk,
                     is_fk=is_fk,
                     is_unique=False if is_pk else bool(c.get("is_unique", c.get("unique", False))),
