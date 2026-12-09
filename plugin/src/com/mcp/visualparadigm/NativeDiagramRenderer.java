@@ -56,6 +56,7 @@ import com.vp.plugin.model.ITransition2;
 import com.vp.plugin.model.IUseCase;
 import com.vp.plugin.model.factory.IModelElementFactory;
 
+import java.awt.Color;
 import java.awt.Point;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -724,6 +725,15 @@ public final class NativeDiagramRenderer {
             sysModel.setName(SimpleJson.str(sbSpec, "name", "System"));
             sysShape = (IShapeUIModel) dm.createDiagramElement(diagram, sysModel);
             applyHintBounds(sysShape, sbSpec, 280, 30, 620, 480);
+            try {
+                Color bg = new Color(246, 250, 255);
+                sysShape.setBackground(bg);
+                if (sysShape.getFillColor() != null) {
+                    sysShape.getFillColor().setColor1(bg, true);
+                }
+                sysShape.setRequestResetCaption(true);
+                sysShape.setRequestResetCaptionSize(true);
+            } catch (Throwable ignored) {}
             enclosedIds = SimpleJson.listOfStrings(sbSpec, "use_case_ids");
             modelById.put(SimpleJson.str(sbSpec, "id", "system_boundary"), sysModel);
             shapeById.put(SimpleJson.str(sbSpec, "id", "system_boundary"), sysShape);
@@ -797,13 +807,14 @@ public final class NativeDiagramRenderer {
                 inc.setFrom(srcM);
                 inc.setTo(tgtM);
                 IDiagramElement conn = dm.createConnector(diagram, inc, srcS, tgtS, null);
-                styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "", false);
+                styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "<<include>>", false);
             } else if ("Extend".equalsIgnoreCase(rType)) {
                 IExtend ext = factory.createExtend();
-                ext.setFrom(srcM);
-                ext.setTo(tgtM);
-                IDiagramElement conn = dm.createConnector(diagram, ext, srcS, tgtS, null);
-                styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "", false);
+                // In VP OpenAPI: from = Base (extended) UseCase, to = Extension UseCase
+                ext.setFrom(tgtM);
+                ext.setTo(srcM);
+                IDiagramElement conn = dm.createConnector(diagram, ext, tgtS, srcS, null);
+                styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "<<extend>>", false);
             } else {
                 IAssociation assoc = factory.createAssociation();
                 assoc.setFrom(srcM);

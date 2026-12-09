@@ -17,6 +17,7 @@ public class StopServerActionController implements VPActionController {
 
     @Override
     public void performAction(VPAction action) {
+        MCPPlugin.registerStopAction(action);
         MCPSyncServer server = MCPSyncServer.getInstance();
         if (!server.isRunning()) {
             MCPPlugin.syncButtonStates();
@@ -24,6 +25,11 @@ public class StopServerActionController implements VPActionController {
         }
 
         server.stop();
+        if (action != null) {
+            action.setEnabled(false);
+            Icon ico = MCPPlugin.getDisconnectIcon(false);
+            if (ico != null) action.setIcon(ico);
+        }
         MCPPlugin.syncButtonStates();
 
         ViewManager viewManager = ApplicationManager.instance().getViewManager();
@@ -37,12 +43,13 @@ public class StopServerActionController implements VPActionController {
         if (action == null) {
             return;
         }
+        MCPPlugin.registerStopAction(action);
         boolean canDisconnect = MCPSyncServer.getInstance().isRunning();
         action.setEnabled(canDisconnect);
         action.setLabel("Disconnect");
         action.setTooltip(canDisconnect
-                ? "Stop MCP Live Sync background server"
-                : "MCP Live Sync is already disconnected");
+                ? "Stop Live Sync background server"
+                : "Live Sync is already disconnected");
         Icon ico = MCPPlugin.getDisconnectIcon(canDisconnect);
         if (ico != null) {
             action.setIcon(ico);

@@ -18,6 +18,7 @@ public class StartServerActionController implements VPActionController {
 
     @Override
     public void performAction(VPAction action) {
+        MCPPlugin.registerStartAction(action);
         MCPSyncServer server = MCPSyncServer.getInstance();
         if (server.isRunning()) {
             MCPPlugin.syncButtonStates();
@@ -29,6 +30,11 @@ public class StartServerActionController implements VPActionController {
 
         try {
             server.start(MCPSyncServer.DEFAULT_PORT);
+            if (action != null) {
+                action.setEnabled(false);
+                Icon ico = MCPPlugin.getConnectIcon(false);
+                if (ico != null) action.setIcon(ico);
+            }
             MCPPlugin.syncButtonStates();
             if (viewManager != null) {
                 viewManager.showMessage("MCP: Live Sync CONNECTED on http://127.0.0.1:" + server.getPort());
@@ -51,12 +57,13 @@ public class StartServerActionController implements VPActionController {
         if (action == null) {
             return;
         }
+        MCPPlugin.registerStartAction(action);
         boolean canConnect = !MCPSyncServer.getInstance().isRunning();
         action.setEnabled(canConnect);
         action.setLabel("Connect");
         action.setTooltip(canConnect
-                ? "Start MCP Live Sync server (127.0.0.1:19842)"
-                : "MCP Live Sync is already connected (127.0.0.1:19842)");
+                ? "Start Live Sync server on 127.0.0.1:19842"
+                : "Live Sync is already connected (127.0.0.1:19842)");
         Icon ico = MCPPlugin.getConnectIcon(canConnect);
         if (ico != null) {
             action.setIcon(ico);

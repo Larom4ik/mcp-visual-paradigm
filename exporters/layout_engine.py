@@ -472,13 +472,18 @@ class UseCaseTierLayout:
             else:
                 primary_actors.append(act)
 
-        # 2. Distinguish Core Use Cases from Sub-UseCases (Include/Extend targets)
+        # 2. Distinguish Core Use Cases from Sub-UseCases
+        #    Include: Base (source) ..> Included (target)  => target is sub-case
+        #    Extend:  Extension (source) ..> Base (target) => source is sub-case
         sub_uc_ids: set[str] = set()
         sub_to_core_map: dict[str, list[str]] = {}
         for rel in state.uc_relations:
-            if rel.type in ("Include", "Extend"):
+            if rel.type == "Include":
                 sub_uc_ids.add(rel.target_id)
                 sub_to_core_map.setdefault(rel.target_id, []).append(rel.source_id)
+            elif rel.type == "Extend":
+                sub_uc_ids.add(rel.source_id)
+                sub_to_core_map.setdefault(rel.source_id, []).append(rel.target_id)
 
         # Map each core use case to the primary actors that connect to it
         uc_to_actor_ranks: dict[str, list[int]] = {}
