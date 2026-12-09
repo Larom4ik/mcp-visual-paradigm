@@ -1,0 +1,1496 @@
+package com.mcp.visualparadigm;
+
+import com.vp.plugin.ApplicationManager;
+import com.vp.plugin.DiagramManager;
+import com.vp.plugin.diagram.IConnectorUIModel;
+import com.vp.plugin.diagram.IDiagramElement;
+import com.vp.plugin.diagram.IDiagramTypeConstants;
+import com.vp.plugin.diagram.IDiagramUIModel;
+import com.vp.plugin.diagram.IShapeUIModel;
+import com.vp.plugin.diagram.LayoutOption;
+import com.vp.plugin.diagram.connector.IAssociationUIModel;
+import com.vp.plugin.model.IActivity;
+import com.vp.plugin.model.IActivityAction;
+import com.vp.plugin.model.IActivityFinalNode;
+import com.vp.plugin.model.IActivityPartition;
+import com.vp.plugin.model.IActivitySwimlane2;
+import com.vp.plugin.model.IActor;
+import com.vp.plugin.model.IAnchor;
+import com.vp.plugin.model.IArtifact;
+import com.vp.plugin.model.IAssociation;
+import com.vp.plugin.model.IAssociationEnd;
+import com.vp.plugin.model.IAttribute;
+import com.vp.plugin.model.IClass;
+import com.vp.plugin.model.IConstraintElement;
+import com.vp.plugin.model.IControlFlow;
+import com.vp.plugin.model.IDBColumn;
+import com.vp.plugin.model.IDBForeignKey;
+import com.vp.plugin.model.IDBForeignKeyConstraint;
+import com.vp.plugin.model.IDBTable;
+import com.vp.plugin.model.IDecisionNode;
+import com.vp.plugin.model.IDependency;
+import com.vp.plugin.model.IDeployment;
+import com.vp.plugin.model.IExtend;
+import com.vp.plugin.model.IFinalState2;
+import com.vp.plugin.model.IFlowFinalNode;
+import com.vp.plugin.model.IForkNode;
+import com.vp.plugin.model.IGeneralization;
+import com.vp.plugin.model.IInclude;
+import com.vp.plugin.model.IInitialNode;
+import com.vp.plugin.model.IInitialPseudoState;
+import com.vp.plugin.model.IJoinNode;
+import com.vp.plugin.model.IMergeNode;
+import com.vp.plugin.model.IModelElement;
+import com.vp.plugin.model.INOTE;
+import com.vp.plugin.model.INode;
+import com.vp.plugin.model.IObjectFlow;
+import com.vp.plugin.model.IOperation;
+import com.vp.plugin.model.IPackage;
+import com.vp.plugin.model.IParameter;
+import com.vp.plugin.model.IProject;
+import com.vp.plugin.model.IRealization;
+import com.vp.plugin.model.IRelationshipEnd;
+import com.vp.plugin.model.IState2;
+import com.vp.plugin.model.ISystem;
+import com.vp.plugin.model.ITransition2;
+import com.vp.plugin.model.IUseCase;
+import com.vp.plugin.model.factory.IModelElementFactory;
+
+import java.awt.Point;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Native Visual Paradigm OpenAPI diagram renderer and layout controller.
+ * Builds UML and ERD models directly via IModelElementFactory and DiagramManager
+ * without intermediate XMI files, then applies Visual Paradigm's built-in
+ * fitSize, orthogonal edge routing, and auto-layout engines.
+ */
+public final class NativeDiagramRenderer {
+
+    private NativeDiagramRenderer() {}
+
+    /**
+     * Render one or more diagrams described in the JSON payload directly in VP.
+     * Must be called on the Swing Event Dispatch Thread (EDT).
+     */
+    public static Map<String, Object> renderPayload(Map<String, Object> payload) {
+        Map<String, Object> response = new LinkedHashMap<String, Object>();
+        List<Map<String, Object>> createdDiagrams = new ArrayList<Map<String, Object>>();
+
+        ApplicationManager app = ApplicationManager.instance();
+        if (app == null || app.getDiagramManager() == null) {
+            response.put("success", Boolean.FALSE);
+            response.put("error", "Visual Paradigm DiagramManager is unavailable.");
+            return response;
+        }
+
+        DiagramManager dm = app.getDiagramManager();
+        IProject project = (app.getProjectManager() != null) ? app.getProjectManager().getProject() : null;
+        if (project == null) {
+            response.put("success", Boolean.FALSE);
+            response.put("error", "No active Visual Paradigm project. Please open or create a project first.");
+            return response;
+        }
+
+        boolean replaceExisting = SimpleJson.bool(payload, "replace", true);
+        String defaultLayout = SimpleJson.str(payload, "layout", "auto");
+        String defaultConnStyle = SimpleJson.str(payload, "connector_style", "rectilinear");
+
+        List<Map<String, Object>> diagrams = SimpleJson.listOfMaps(payload, "diagrams");
+        if (diagrams.isEmpty() && payload.containsKey("type")) {
+            diagrams = new ArrayList<Map<String, Object>>();
+            diagrams.add(payload);
+        }
+
+        IDiagramUIModel lastOpened = null;
+        for (Map<String, Object> dSpec : diagrams) {
+            String dType = SimpleJson.str(dSpec, "type", "ClassDiagram");
+            String dName = SimpleJson.str(dSpec, "name", dType);
+            String layoutMode = SimpleJson.str(dSpec, "layout", defaultLayout);
+            String connStyle = SimpleJson.str(dSpec, "connector_style", defaultConnStyle);
+            boolean replace = SimpleJson.bool(dSpec, "replace", replaceExisting);
+
+            IDiagramUIModel diag = renderSingleDiagram(dm, project, dType, dName, dSpec, replace, layoutMode, connStyle);
+            if (diag != null) {
+                lastOpened = diag;
+                Map<String, Object> info = new LinkedHashMap<String, Object>();
+                info.put("name", diag.getName());
+                info.put("type", dType);
+                IDiagramElement[] elems = diag.toDiagramElementArray();
+                info.put("elements", elems != null ? elems.length : 0);
+                createdDiagrams.add(info);
+            }
+        }
+
+        if (lastOpened != null) {
+            try {
+                dm.openDiagram(lastOpened);
+            } catch (Throwable ignored) {}
+        }
+
+        response.put("success", Boolean.TRUE);
+        response.put("diagrams", createdDiagrams);
+        response.put("message", "Rendered " + createdDiagrams.size() + " diagram(s) natively via Visual Paradigm OpenAPI.");
+        return response;
+    }
+
+    /**
+     * Re-layout an existing or active diagram on demand.
+     */
+    public static Map<String, Object> applyLayoutRequest(Map<String, Object> payload) {
+        Map<String, Object> response = new LinkedHashMap<String, Object>();
+        ApplicationManager app = ApplicationManager.instance();
+        if (app == null || app.getDiagramManager() == null) {
+            response.put("success", Boolean.FALSE);
+            response.put("error", "DiagramManager unavailable.");
+            return response;
+        }
+
+        DiagramManager dm = app.getDiagramManager();
+        String diagramName = SimpleJson.str(payload, "diagram", "");
+        String layoutMode = SimpleJson.str(payload, "layout", "auto");
+        String connectorStyle = SimpleJson.str(payload, "connector_style", "rectilinear");
+
+        IDiagramUIModel target = findDiagram(app, diagramName);
+        if (target == null) {
+            response.put("success", Boolean.FALSE);
+            response.put("error", "No matching or active diagram found.");
+            return response;
+        }
+
+        int vpConnStyle = resolveConnectorStyle(connectorStyle);
+        applyConnectorStyleToDiagram(target, vpConnStyle);
+        applyNativeLayout(dm, target, target.getType(), layoutMode, connectorStyle, false);
+
+        response.put("success", Boolean.TRUE);
+        response.put("diagram", target.getName());
+        response.put("layout", layoutMode);
+        response.put("connector_style", connectorStyle);
+        return response;
+    }
+
+    /**
+     * Inspect currently open Visual Paradigm project and return compact inventory.
+     */
+    public static Map<String, Object> inspectProject(String filterDiagramName) {
+        Map<String, Object> response = new LinkedHashMap<String, Object>();
+        ApplicationManager app = ApplicationManager.instance();
+        if (app == null || app.getProjectManager() == null || app.getProjectManager().getProject() == null) {
+            response.put("success", Boolean.FALSE);
+            response.put("error", "No active Visual Paradigm project.");
+            return response;
+        }
+
+        IProject project = app.getProjectManager().getProject();
+        response.put("success", Boolean.TRUE);
+        response.put("project", project.getName() != null ? project.getName() : "Untitled");
+
+        List<Map<String, Object>> diagList = new ArrayList<Map<String, Object>>();
+        IDiagramUIModel[] allDiagrams = project.toDiagramArray();
+        if (allDiagrams != null) {
+            for (IDiagramUIModel d : allDiagrams) {
+                if (filterDiagramName != null && !filterDiagramName.trim().isEmpty()
+                        && !filterDiagramName.trim().equalsIgnoreCase(d.getName())) {
+                    continue;
+                }
+                Map<String, Object> dInfo = new LinkedHashMap<String, Object>();
+                dInfo.put("name", d.getName());
+                dInfo.put("type", d.getType());
+
+                List<Map<String, Object>> shapes = new ArrayList<Map<String, Object>>();
+                IDiagramElement[] elems = d.toDiagramElementArray();
+                int connCount = 0;
+                if (elems != null) {
+                    for (IDiagramElement el : elems) {
+                        if (el instanceof IConnectorUIModel) {
+                            connCount++;
+                        } else if (el instanceof IShapeUIModel) {
+                            IModelElement me = el.getMetaModelElement();
+                            Map<String, Object> sInfo = new LinkedHashMap<String, Object>();
+                            sInfo.put("type", el.getShapeType());
+                            sInfo.put("name", (me != null && me.getName() != null) ? me.getName() : "");
+                            shapes.add(sInfo);
+                        }
+                    }
+                }
+                dInfo.put("shape_count", shapes.size());
+                dInfo.put("connector_count", connCount);
+                dInfo.put("shapes", shapes);
+                diagList.add(dInfo);
+            }
+        }
+        response.put("diagrams", diagList);
+        return response;
+    }
+
+    private static IDiagramUIModel findDiagram(ApplicationManager app, String name) {
+        if (name != null && !name.trim().isEmpty() && app.getProjectManager() != null && app.getProjectManager().getProject() != null) {
+            IDiagramUIModel[] all = app.getProjectManager().getProject().toDiagramArray();
+            if (all != null) {
+                for (IDiagramUIModel d : all) {
+                    if (name.trim().equalsIgnoreCase(d.getName())) {
+                        return d;
+                    }
+                }
+            }
+        }
+        if (app.getDiagramManager() != null) {
+            IDiagramUIModel active = app.getDiagramManager().getActiveDiagram();
+            if (active != null) return active;
+            IDiagramUIModel[] opened = app.getDiagramManager().getOpenedDiagrams();
+            if (opened != null && opened.length > 0) return opened[0];
+        }
+        if (app.getProjectManager() != null && app.getProjectManager().getProject() != null) {
+            IDiagramUIModel[] all = app.getProjectManager().getProject().toDiagramArray();
+            if (all != null && all.length > 0) return all[all.length - 1];
+        }
+        return null;
+    }
+
+    private static IDiagramUIModel renderSingleDiagram(
+            DiagramManager dm,
+            IProject project,
+            String dType,
+            String dName,
+            Map<String, Object> spec,
+            boolean replace,
+            String layoutMode,
+            String connStyleName
+    ) {
+        if (replace && dName != null && !dName.trim().isEmpty()) {
+            deleteExistingDiagramByName(project, dName);
+        }
+
+        String vpDiagType = resolveDiagramType(dType);
+        IDiagramUIModel diagram = dm.createDiagram(vpDiagType);
+        if (diagram == null) {
+            throw new IllegalStateException("Visual Paradigm returned null for diagram type: " + vpDiagType);
+        }
+        diagram.setName(dName);
+
+        int vpConnStyle = resolveConnectorStyle(connStyleName);
+        try {
+            diagram.setConnectorStyle(vpConnStyle);
+        } catch (Throwable ignored) {}
+
+        Map<String, IModelElement> modelById = new LinkedHashMap<String, IModelElement>();
+        Map<String, IShapeUIModel> shapeById = new LinkedHashMap<String, IShapeUIModel>();
+        boolean hasContainerNesting = false;
+
+        if ("ClassDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = renderClassDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+        } else if ("ERDiagram".equalsIgnoreCase(dType)) {
+            renderERDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+        } else if ("UseCaseDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = renderUseCaseDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+        } else if ("StateDiagram".equalsIgnoreCase(dType)) {
+            renderStateDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+        } else if ("ActivityDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = renderActivityDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+        } else if ("DeploymentDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = renderDeploymentDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+        }
+
+        // Render universal Notes and Anchor links
+        renderNotes(dm, diagram, spec, modelById, shapeById);
+
+        // Open diagram first so VP layout & font metrics engine is fully initialized
+        dm.openDiagram(diagram);
+
+        // Apply VP native auto-layout + orthogonal connector routing + label layout
+        applyNativeLayout(dm, diagram, dType, layoutMode, connStyleName, hasContainerNesting);
+
+        return diagram;
+    }
+
+    private static void deleteExistingDiagramByName(IProject project, String dName) {
+        try {
+            IDiagramUIModel[] existing = project.toDiagramArray();
+            if (existing == null) return;
+            for (IDiagramUIModel d : existing) {
+                if (d != null && dName.equalsIgnoreCase(d.getName())) {
+                    d.delete();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String resolveDiagramType(String dType) {
+        if ("ERDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_ER_DIAGRAM;
+        if ("UseCaseDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_USE_CASE_DIAGRAM;
+        if ("StateDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_STATE_DIAGRAM;
+        if ("ActivityDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_ACTIVITY_DIAGRAM;
+        if ("DeploymentDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_DEPLOYMENT_DIAGRAM;
+        return IDiagramTypeConstants.DIAGRAM_TYPE_CLASS_DIAGRAM;
+    }
+
+    private static int resolveConnectorStyle(String style) {
+        if (style == null) return IConnectorUIModel.CS_RECTI_LINEAR;
+        String s = style.trim().toLowerCase();
+        if ("oblique".equals(s) || "straight".equals(s)) return IConnectorUIModel.CS_OBLIQUE;
+        if ("curve".equals(s) || "curved".equals(s)) return IConnectorUIModel.CS_CURVE;
+        if ("round_rectilinear".equals(s) || "rounded".equals(s)) return IConnectorUIModel.CS_ROUND_RECTILINEAR;
+        if ("round_oblique".equals(s)) return IConnectorUIModel.CS_ROUND_OBLIQUE;
+        return IConnectorUIModel.CS_RECTI_LINEAR;
+    }
+
+    // ---------------------------------------------------------
+    // 1. UML Class Diagram
+    // ---------------------------------------------------------
+    private static boolean renderClassDiagram(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            Map<String, Object> spec,
+            Map<String, IModelElement> modelById,
+            Map<String, IShapeUIModel> shapeById,
+            int connStyle
+    ) {
+        IModelElementFactory factory = IModelElementFactory.instance();
+        List<Map<String, Object>> packages = SimpleJson.listOfMaps(spec, "packages");
+        List<Map<String, Object>> classes = SimpleJson.listOfMaps(spec, "classes");
+        List<Map<String, Object>> relations = SimpleJson.listOfMaps(spec, "relations");
+
+        // 1. Packages (create models & shapes first, then wire hierarchy)
+        Map<String, IPackage> pkgModels = new LinkedHashMap<String, IPackage>();
+        for (Map<String, Object> p : packages) {
+            String id = SimpleJson.str(p, "id", SimpleJson.str(p, "name", ""));
+            String name = SimpleJson.str(p, "name", "Package");
+            IPackage pkg = factory.createPackage();
+            pkg.setName(name);
+            setDoc(pkg, SimpleJson.str(p, "description", ""));
+            pkgModels.put(id, pkg);
+            modelById.put(id, pkg);
+        }
+
+        // Wire nested package models
+        for (Map<String, Object> p : packages) {
+            String id = SimpleJson.str(p, "id", SimpleJson.str(p, "name", ""));
+            String parentId = SimpleJson.str(p, "parent_id", "");
+            if (!parentId.isEmpty() && pkgModels.containsKey(parentId) && pkgModels.containsKey(id)) {
+                pkgModels.get(parentId).addChild(pkgModels.get(id));
+            }
+        }
+
+        // Create package shapes
+        for (Map<String, Object> p : packages) {
+            String id = SimpleJson.str(p, "id", SimpleJson.str(p, "name", ""));
+            IPackage pkg = pkgModels.get(id);
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, pkg);
+            applyHintBounds(shape, p, 60, 60, 300, 200);
+            shapeById.put(id, shape);
+        }
+        for (Map<String, Object> p : packages) {
+            String id = SimpleJson.str(p, "id", SimpleJson.str(p, "name", ""));
+            String parentId = SimpleJson.str(p, "parent_id", "");
+            if (!parentId.isEmpty() && shapeById.containsKey(parentId) && shapeById.containsKey(id)) {
+                shapeById.get(parentId).addChild(shapeById.get(id));
+            }
+        }
+
+        // 2. Classes & Interfaces
+        for (Map<String, Object> c : classes) {
+            String id = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
+            String name = SimpleJson.str(c, "name", "Class");
+            String elemType = SimpleJson.str(c, "element_type", "Class");
+            boolean isAbstract = SimpleJson.bool(c, "is_abstract", false);
+            String pkgId = SimpleJson.str(c, "package_id", "");
+
+            IClass cls = factory.createClass();
+            cls.setName(name);
+            cls.setAbstract(isAbstract);
+            if ("Interface".equalsIgnoreCase(elemType)) {
+                cls.addStereotype("Interface");
+            }
+            setDoc(cls, SimpleJson.str(c, "description", ""));
+
+            if (!pkgId.isEmpty() && pkgModels.containsKey(pkgId)) {
+                pkgModels.get(pkgId).addChild(cls);
+            }
+
+            // Attributes
+            for (Map<String, Object> a : SimpleJson.listOfMaps(c, "attributes")) {
+                IAttribute attr = cls.createAttribute();
+                attr.setName(SimpleJson.str(a, "name", "field"));
+                String aType = SimpleJson.str(a, "type", "string");
+                if (!aType.isEmpty()) attr.setType(aType);
+                attr.setVisibility(SimpleJson.str(a, "visibility", "public"));
+                String mult = SimpleJson.str(a, "multiplicity", "");
+                if (!mult.isEmpty()) {
+                    try { attr.setMultiplicity(mult); } catch (Throwable ignored) {}
+                }
+                setDoc(attr, SimpleJson.str(a, "description", ""));
+            }
+
+            // Methods
+            for (Map<String, Object> m : SimpleJson.listOfMaps(c, "methods")) {
+                IOperation op = cls.createOperation();
+                op.setName(SimpleJson.str(m, "name", "method"));
+                op.setVisibility(SimpleJson.str(m, "visibility", "public"));
+                String ret = SimpleJson.str(m, "return_type", "void");
+                if (!ret.isEmpty()) op.setReturnType(ret);
+                setDoc(op, SimpleJson.str(m, "description", ""));
+
+                for (Map<String, Object> pm : SimpleJson.listOfMaps(m, "params")) {
+                    IParameter param = op.createParameter();
+                    param.setName(SimpleJson.str(pm, "name", "arg"));
+                    param.setType(SimpleJson.str(pm, "type", "string"));
+                    String dir = SimpleJson.str(pm, "direction", "in").toLowerCase();
+                    if ("out".equals(dir)) param.setDirection(IParameter.DIRECTION_OUT);
+                    else if ("inout".equals(dir)) param.setDirection(IParameter.DIRECTION_INOUT);
+                    else param.setDirection(IParameter.DIRECTION_IN);
+                }
+            }
+
+            modelById.put(id, cls);
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, cls);
+            applyHintBounds(shape, c, 80, 80, 220, 120);
+            fitLeafShape(shape);
+            shapeById.put(id, shape);
+
+            if (!pkgId.isEmpty() && shapeById.containsKey(pkgId)) {
+                shapeById.get(pkgId).addChild(shape);
+            }
+        }
+
+        // Re-fit package container bounds around fitted child classes
+        refitContainers(packages, classes, shapeById, "package_id", 36, 30, 25);
+
+        // 3. Relations
+        for (Map<String, Object> r : relations) {
+            String srcId = SimpleJson.str(r, "source_id", "");
+            String tgtId = SimpleJson.str(r, "target_id", "");
+            String rType = SimpleJson.str(r, "type", "Association");
+            String rName = SimpleJson.str(r, "name", "");
+            String sMult = SimpleJson.str(r, "source_multiplicity", "");
+            String tMult = SimpleJson.str(r, "target_multiplicity", "");
+
+            IModelElement srcM = modelById.get(srcId);
+            IModelElement tgtM = modelById.get(tgtId);
+            IShapeUIModel srcS = shapeById.get(srcId);
+            IShapeUIModel tgtS = shapeById.get(tgtId);
+            if (srcM == null || tgtM == null || srcS == null || tgtS == null) continue;
+
+            IModelElement relModel;
+            if ("Generalization".equalsIgnoreCase(rType)) {
+                IGeneralization gen = factory.createGeneralization();
+                // In VP OpenAPI: from = Superclass (parent), to = Subclass (child)
+                gen.setFrom(tgtM);
+                gen.setTo(srcM);
+                relModel = gen;
+                IDiagramElement conn = dm.createConnector(diagram, relModel, tgtS, srcS, null);
+                styleConnector(conn, connStyle, "", false);
+                continue;
+            } else if ("Realization".equalsIgnoreCase(rType)) {
+                IRealization real = factory.createRealization();
+                // from = Interface (specification), to = Implementing Class
+                real.setFrom(tgtM);
+                real.setTo(srcM);
+                relModel = real;
+                IDiagramElement conn = dm.createConnector(diagram, relModel, tgtS, srcS, null);
+                styleConnector(conn, connStyle, "", false);
+                continue;
+            } else if ("Dependency".equalsIgnoreCase(rType)) {
+                IDependency dep = factory.createDependency();
+                dep.setFrom(srcM);
+                dep.setTo(tgtM);
+                if (!rName.isEmpty()) dep.setName(rName);
+                relModel = dep;
+            } else {
+                IAssociation assoc = factory.createAssociation();
+                assoc.setFrom(srcM);
+                assoc.setTo(tgtM);
+                if (!rName.isEmpty()) assoc.setName(rName);
+
+                IRelationshipEnd fromEnd = assoc.getFromEnd();
+                IRelationshipEnd toEnd = assoc.getToEnd();
+                if (fromEnd instanceof IAssociationEnd) {
+                    IAssociationEnd aeFrom = (IAssociationEnd) fromEnd;
+                    if ("Composition".equalsIgnoreCase(rType)) {
+                        aeFrom.setAggregationKind(IAssociationEnd.AGGREGATION_KIND_COMPOSITED);
+                    } else if ("Aggregation".equalsIgnoreCase(rType)) {
+                        aeFrom.setAggregationKind(IAssociationEnd.AGGREGATION_KIND_AGGREGATION);
+                    }
+                    if (!sMult.isEmpty()) aeFrom.setMultiplicity(sMult);
+                }
+                if (toEnd instanceof IAssociationEnd) {
+                    IAssociationEnd aeTo = (IAssociationEnd) toEnd;
+                    if (!tMult.isEmpty()) aeTo.setMultiplicity(tMult);
+                }
+                relModel = assoc;
+            }
+
+            IDiagramElement conn = dm.createConnector(diagram, relModel, srcS, tgtS, null);
+            styleConnector(conn, connStyle, rName, !sMult.isEmpty() || !tMult.isEmpty());
+        }
+
+        return !packages.isEmpty();
+    }
+
+    // ---------------------------------------------------------
+    // 2. Entity-Relationship Diagram (ERD)
+    // ---------------------------------------------------------
+    private static void renderERDiagram(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            Map<String, Object> spec,
+            Map<String, IModelElement> modelById,
+            Map<String, IShapeUIModel> shapeById,
+            int connStyle
+    ) {
+        IModelElementFactory factory = IModelElementFactory.instance();
+        List<Map<String, Object>> entities = SimpleJson.listOfMaps(spec, "entities");
+        List<Map<String, Object>> relations = SimpleJson.listOfMaps(spec, "relations");
+
+        Map<String, IDBTable> tableById = new LinkedHashMap<String, IDBTable>();
+        Map<String, List<IDBColumn>> colsByTableId = new LinkedHashMap<String, List<IDBColumn>>();
+        Map<String, List<Map<String, Object>>> colSpecsByTableId = new LinkedHashMap<String, List<Map<String, Object>>>();
+
+        for (Map<String, Object> e : entities) {
+            String id = SimpleJson.str(e, "id", SimpleJson.str(e, "name", ""));
+            String name = SimpleJson.str(e, "name", "table");
+
+            IDBTable table = factory.createDBTable();
+            table.setName(name);
+            setDoc(table, SimpleJson.str(e, "description", ""));
+
+            List<IDBColumn> createdCols = new ArrayList<IDBColumn>();
+            List<Map<String, Object>> colSpecs = SimpleJson.listOfMaps(e, "columns");
+
+            for (Map<String, Object> c : colSpecs) {
+                IDBColumn col = table.createDBColumn();
+                col.setName(SimpleJson.str(c, "name", "col"));
+                String typeName = SimpleJson.str(c, "type_name", SimpleJson.str(c, "type", "varchar"));
+                int vpTypeInt = SimpleJson.num(c, "vp_type", 27);
+                int length = SimpleJson.num(c, "length", 0);
+
+                boolean isPk = SimpleJson.bool(c, "is_pk", false);
+                boolean isNullable = !isPk && SimpleJson.bool(c, "is_nullable", true);
+                boolean isUnique = !isPk && SimpleJson.bool(c, "is_unique", false);
+
+                boolean typed = false;
+                try {
+                    typed = col.setType(typeName, length, 0);
+                } catch (Throwable ignored) {}
+                if (!typed) {
+                    try {
+                        col.setType(vpTypeInt);
+                        col.setTypeName(typeName);
+                        if (length > 0) col.setLength(length);
+                    } catch (Throwable ignored) {}
+                }
+                col.setPrimaryKey(isPk);
+                col.setNullable(isNullable);
+                col.setUnique(isUnique);
+                setDoc(col, SimpleJson.str(c, "description", ""));
+                createdCols.add(col);
+            }
+
+            tableById.put(id, table);
+            colsByTableId.put(id, createdCols);
+            colSpecsByTableId.put(id, colSpecs);
+            modelById.put(id, table);
+
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, table);
+            applyHintBounds(shape, e, 60, 60, 240, 140);
+            fitLeafShape(shape);
+            shapeById.put(id, shape);
+        }
+
+        // Foreign Key relationships
+        for (Map<String, Object> r : relations) {
+            String srcId = SimpleJson.str(r, "source_id", "");
+            String tgtId = SimpleJson.str(r, "target_id", "");
+            String rType = SimpleJson.str(r, "type", "1:N");
+
+            IDBTable srcT = tableById.get(srcId);
+            IDBTable tgtT = tableById.get(tgtId);
+            IShapeUIModel srcS = shapeById.get(srcId);
+            IShapeUIModel tgtS = shapeById.get(tgtId);
+            if (srcT == null || tgtT == null || srcS == null || tgtS == null) continue;
+
+            // Normalize direction so Parent (1) -> Child (0..*) in VP
+            String parentId = srcId;
+            String childId = tgtId;
+            IDBTable parentT = srcT;
+            IDBTable childT = tgtT;
+            IShapeUIModel parentS = srcS;
+            IShapeUIModel childS = tgtS;
+            String fromMult = "1";
+            String toMult = "0..*";
+
+            if ("1:1".equals(rType)) {
+                fromMult = "1";
+                toMult = "1";
+            } else if ("N:1".equals(rType) || "M:1".equals(rType)) {
+                // Flip so parent is 'from' (1) and child is 'to' (0..*)
+                parentId = tgtId;
+                childId = srcId;
+                parentT = tgtT;
+                childT = srcT;
+                parentS = tgtS;
+                childS = srcS;
+                fromMult = "1";
+                toMult = "0..*";
+            } else if ("M:N".equals(rType) || "N:M".equals(rType)) {
+                fromMult = "0..*";
+                toMult = "0..*";
+            }
+
+            // Detect identifying FK (child FK column is also PK) and bind exact column
+            IDBColumn parentPk = findPrimaryKeyColumn(colsByTableId.get(parentId), colSpecsByTableId.get(parentId));
+            IDBColumn childFk = findMatchingForeignKeyColumn(
+                    parentT.getName(),
+                    colsByTableId.get(childId),
+                    colSpecsByTableId.get(childId)
+            );
+            boolean identifying = (childFk != null && childFk.isPrimaryKey());
+
+            IDBForeignKey fk = factory.createDBForeignKey();
+            fk.setFrom(parentT);
+            fk.setTo(childT);
+            fk.setFromMultiplicity(fromMult);
+            fk.setToMultiplicity(toMult);
+            fk.setIdentifying(identifying);
+            fk.setName("");
+            setDoc(fk, SimpleJson.str(r, "description", ""));
+
+            if (childFk != null && parentPk != null) {
+                try {
+                    IDBForeignKeyConstraint constraint = factory.createDBForeignKeyConstraint();
+                    constraint.setForeignKey(fk);
+                    constraint.setRefColumn(parentPk);
+                    childFk.addForeignKeyConstraint(constraint);
+                } catch (Throwable ignored) {}
+            }
+
+            IDiagramElement conn = dm.createConnector(diagram, fk, parentS, childS, null);
+            styleConnector(conn, connStyle, "", false);
+        }
+    }
+
+    private static IDBColumn findPrimaryKeyColumn(List<IDBColumn> cols, List<Map<String, Object>> specs) {
+        if (cols == null) return null;
+        for (int i = 0; i < cols.size(); i++) {
+            if (specs != null && i < specs.size() && SimpleJson.bool(specs.get(i), "is_pk", false)) {
+                return cols.get(i);
+            }
+        }
+        return cols.isEmpty() ? null : cols.get(0);
+    }
+
+    private static IDBColumn findMatchingForeignKeyColumn(String parentName, List<IDBColumn> childCols, List<Map<String, Object>> childSpecs) {
+        if (childCols == null || childSpecs == null) return null;
+        String pLower = (parentName != null ? parentName.toLowerCase() : "");
+        String pSingular = pLower.endsWith("s") && pLower.length() > 2 ? pLower.substring(0, pLower.length() - 1) : pLower;
+        IDBColumn fallbackFk = null;
+
+        for (int i = 0; i < childCols.size() && i < childSpecs.size(); i++) {
+            boolean isFk = SimpleJson.bool(childSpecs.get(i), "is_fk", false);
+            if (!isFk) continue;
+            if (fallbackFk == null) fallbackFk = childCols.get(i);
+            String cName = childCols.get(i).getName() != null ? childCols.get(i).getName().toLowerCase() : "";
+            if ((!pSingular.isEmpty() && cName.contains(pSingular)) || (!pLower.isEmpty() && cName.contains(pLower))) {
+                return childCols.get(i);
+            }
+        }
+        return fallbackFk;
+    }
+
+    // ---------------------------------------------------------
+    // 3. Use Case Diagram
+    // ---------------------------------------------------------
+    private static boolean renderUseCaseDiagram(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            Map<String, Object> spec,
+            Map<String, IModelElement> modelById,
+            Map<String, IShapeUIModel> shapeById,
+            int connStyle
+    ) {
+        IModelElementFactory factory = IModelElementFactory.instance();
+        Map<String, Object> sbSpec = SimpleJson.map(spec, "system_boundary");
+        List<Map<String, Object>> actors = SimpleJson.listOfMaps(spec, "actors");
+        List<Map<String, Object>> useCases = SimpleJson.listOfMaps(spec, "use_cases");
+        List<Map<String, Object>> relations = SimpleJson.listOfMaps(spec, "relations");
+
+        ISystem sysModel = null;
+        IShapeUIModel sysShape = null;
+        List<String> enclosedIds = new ArrayList<String>();
+        if (sbSpec != null) {
+            sysModel = factory.createSystem();
+            sysModel.setName(SimpleJson.str(sbSpec, "name", "System"));
+            sysShape = (IShapeUIModel) dm.createDiagramElement(diagram, sysModel);
+            applyHintBounds(sysShape, sbSpec, 280, 30, 620, 480);
+            enclosedIds = SimpleJson.listOfStrings(sbSpec, "use_case_ids");
+            modelById.put(SimpleJson.str(sbSpec, "id", "system_boundary"), sysModel);
+            shapeById.put(SimpleJson.str(sbSpec, "id", "system_boundary"), sysShape);
+        }
+
+        for (Map<String, Object> a : actors) {
+            String id = SimpleJson.str(a, "id", SimpleJson.str(a, "name", ""));
+            IActor actor = factory.createActor();
+            actor.setName(SimpleJson.str(a, "name", "Actor"));
+            setDoc(actor, SimpleJson.str(a, "description", ""));
+            modelById.put(id, actor);
+
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, actor);
+            applyHintBounds(shape, a, 80, 100, 50, 80);
+            shape.setRequestResetCaption(true);
+            shape.setRequestResetCaptionSize(true);
+            shapeById.put(id, shape);
+        }
+
+        List<IShapeUIModel> enclosedShapes = new ArrayList<IShapeUIModel>();
+        for (Map<String, Object> uc : useCases) {
+            String id = SimpleJson.str(uc, "id", SimpleJson.str(uc, "name", ""));
+            IUseCase ucModel = factory.createUseCase();
+            ucModel.setName(SimpleJson.str(uc, "name", "UseCase"));
+            setDoc(ucModel, SimpleJson.str(uc, "description", ""));
+
+            boolean insideBoundary = (sysModel != null) && (enclosedIds.isEmpty() || enclosedIds.contains(id));
+            if (insideBoundary) {
+                sysModel.addChild(ucModel);
+            }
+            modelById.put(id, ucModel);
+
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, ucModel);
+            applyHintBounds(shape, uc, 340, 80, 220, 65);
+            shape.setRequestResetCaption(true);
+            shape.setRequestResetCaptionSize(true);
+            shapeById.put(id, shape);
+
+            if (insideBoundary && sysShape != null) {
+                sysShape.addChild(shape);
+                enclosedShapes.add(shape);
+            }
+        }
+
+        // Fit System Boundary around enclosed Use Cases cleanly
+        if (sysShape != null && !enclosedShapes.isEmpty()) {
+            int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE;
+            for (IShapeUIModel s : enclosedShapes) {
+                minX = Math.min(minX, s.getX());
+                minY = Math.min(minY, s.getY());
+                maxX = Math.max(maxX, s.getX() + s.getWidth());
+                maxY = Math.max(maxY, s.getY() + s.getHeight());
+            }
+            sysShape.setBounds(Math.max(180, minX - 45), Math.max(20, minY - 55), (maxX - minX) + 90, (maxY - minY) + 95);
+        }
+
+        for (Map<String, Object> r : relations) {
+            String srcId = SimpleJson.str(r, "source_id", "");
+            String tgtId = SimpleJson.str(r, "target_id", "");
+            String rType = SimpleJson.str(r, "type", "Association");
+
+            IModelElement srcM = modelById.get(srcId);
+            IModelElement tgtM = modelById.get(tgtId);
+            IShapeUIModel srcS = shapeById.get(srcId);
+            IShapeUIModel tgtS = shapeById.get(tgtId);
+            if (srcM == null || tgtM == null || srcS == null || tgtS == null) continue;
+
+            if ("Include".equalsIgnoreCase(rType)) {
+                IInclude inc = factory.createInclude();
+                inc.setFrom(srcM);
+                inc.setTo(tgtM);
+                IDiagramElement conn = dm.createConnector(diagram, inc, srcS, tgtS, null);
+                styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "", false);
+            } else if ("Extend".equalsIgnoreCase(rType)) {
+                IExtend ext = factory.createExtend();
+                ext.setFrom(srcM);
+                ext.setTo(tgtM);
+                IDiagramElement conn = dm.createConnector(diagram, ext, srcS, tgtS, null);
+                styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "", false);
+            } else {
+                IAssociation assoc = factory.createAssociation();
+                assoc.setFrom(srcM);
+                assoc.setTo(tgtM);
+                IDiagramElement conn = dm.createConnector(diagram, assoc, srcS, tgtS, null);
+                styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "", false);
+            }
+        }
+
+        return sysShape != null;
+    }
+
+    // ---------------------------------------------------------
+    // 4. State Machine Diagram
+    // ---------------------------------------------------------
+    private static void renderStateDiagram(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            Map<String, Object> spec,
+            Map<String, IModelElement> modelById,
+            Map<String, IShapeUIModel> shapeById,
+            int connStyle
+    ) {
+        IModelElementFactory factory = IModelElementFactory.instance();
+        List<Map<String, Object>> states = SimpleJson.listOfMaps(spec, "states");
+        List<Map<String, Object>> transitions = SimpleJson.listOfMaps(spec, "transitions");
+
+        for (Map<String, Object> s : states) {
+            String id = SimpleJson.str(s, "id", SimpleJson.str(s, "name", ""));
+            String name = SimpleJson.str(s, "name", "State");
+            String stType = SimpleJson.str(s, "type", "State");
+
+            IModelElement model;
+            boolean isLeafText = false;
+            if ("Initial".equalsIgnoreCase(stType)) {
+                IInitialPseudoState init = factory.createInitialPseudoState();
+                init.setName(name);
+                model = init;
+            } else if ("Final".equalsIgnoreCase(stType)) {
+                IFinalState2 fin = factory.createFinalState2();
+                fin.setName(name);
+                model = fin;
+            } else {
+                IState2 st = factory.createState2();
+                st.setName(name);
+                String entry = SimpleJson.str(s, "entry", "");
+                String doAct = SimpleJson.str(s, "do", "");
+                String exit = SimpleJson.str(s, "exit", "");
+                if (!entry.isEmpty()) {
+                    IActivity a = factory.createActivity();
+                    a.setName(entry);
+                    st.setEntry(a);
+                }
+                if (!doAct.isEmpty()) {
+                    IActivity a = factory.createActivity();
+                    a.setName(doAct);
+                    st.setDoActivity(a);
+                }
+                if (!exit.isEmpty()) {
+                    IActivity a = factory.createActivity();
+                    a.setName(exit);
+                    st.setExit(a);
+                }
+                model = st;
+                isLeafText = true;
+            }
+            setDoc(model, SimpleJson.str(s, "description", ""));
+            modelById.put(id, model);
+
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, model);
+            applyHintBounds(shape, s, 80, 140, isLeafText ? 160 : 24, isLeafText ? 65 : 24);
+            if (isLeafText) {
+                fitLeafShape(shape);
+            }
+            shapeById.put(id, shape);
+        }
+
+        for (Map<String, Object> tr : transitions) {
+            String srcId = SimpleJson.str(tr, "source_id", "");
+            String tgtId = SimpleJson.str(tr, "target_id", "");
+            String trigger = SimpleJson.str(tr, "trigger", "");
+            String guard = SimpleJson.str(tr, "guard", "");
+
+            IModelElement srcM = modelById.get(srcId);
+            IModelElement tgtM = modelById.get(tgtId);
+            IShapeUIModel srcS = shapeById.get(srcId);
+            IShapeUIModel tgtS = shapeById.get(tgtId);
+            if (srcM == null || tgtM == null || srcS == null || tgtS == null) continue;
+
+            ITransition2 t = factory.createTransition2();
+            t.setFrom(srcM);
+            t.setTo(tgtM);
+
+            String label = trigger;
+            if (!guard.isEmpty()) {
+                String gFmt = guard.startsWith("[") ? guard : "[" + guard + "]";
+                label = label.isEmpty() ? gFmt : (label + " " + gFmt);
+                try {
+                    IConstraintElement c = factory.createConstraintElement();
+                    c.setName(guard.replace("[", "").replace("]", "").trim());
+                    t.setGuard(c);
+                } catch (Throwable ignored) {}
+            }
+            if (!label.isEmpty()) {
+                t.setName(label);
+            }
+
+            IDiagramElement conn = dm.createConnector(diagram, t, srcS, tgtS, null);
+            styleConnector(conn, connStyle, label, false);
+        }
+    }
+
+    // ---------------------------------------------------------
+    // 5. Activity Diagram
+    // ---------------------------------------------------------
+    private static boolean renderActivityDiagram(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            Map<String, Object> spec,
+            Map<String, IModelElement> modelById,
+            Map<String, IShapeUIModel> shapeById,
+            int connStyle
+    ) {
+        IModelElementFactory factory = IModelElementFactory.instance();
+        List<Map<String, Object>> partitions = SimpleJson.listOfMaps(spec, "partitions");
+        List<Map<String, Object>> nodes = SimpleJson.listOfMaps(spec, "nodes");
+        List<Map<String, Object>> flows = SimpleJson.listOfMaps(spec, "flows");
+
+        Map<String, IActivityPartition> partModels = new LinkedHashMap<String, IActivityPartition>();
+        Map<String, IShapeUIModel> partShapes = new LinkedHashMap<String, IShapeUIModel>();
+
+        if (!partitions.isEmpty()) {
+            IActivitySwimlane2 swimlane = factory.createActivitySwimlane2();
+            swimlane.setName("Swimlanes");
+            IShapeUIModel swimShape = (IShapeUIModel) dm.createDiagramElement(diagram, swimlane);
+
+            int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE;
+
+            for (Map<String, Object> p : partitions) {
+                String pid = SimpleJson.str(p, "id", SimpleJson.str(p, "name", ""));
+                IActivityPartition part = factory.createActivityPartition();
+                part.setName(SimpleJson.str(p, "name", "Lane"));
+                setDoc(part, SimpleJson.str(p, "description", ""));
+                swimlane.addVerticalPartition(part);
+                partModels.put(pid, part);
+                modelById.put(pid, part);
+
+                IShapeUIModel pShape = (IShapeUIModel) dm.createDiagramElement(diagram, part);
+                applyHintBounds(pShape, p, 60, 60, 300, 500);
+                swimShape.addChild(pShape);
+                partShapes.put(pid, pShape);
+                shapeById.put(pid, pShape);
+
+                minX = Math.min(minX, pShape.getX());
+                minY = Math.min(minY, pShape.getY());
+                maxX = Math.max(maxX, pShape.getX() + pShape.getWidth());
+                maxY = Math.max(maxY, pShape.getY() + pShape.getHeight());
+            }
+
+            if (minX < Integer.MAX_VALUE) {
+                swimShape.setBounds(minX, minY, maxX - minX, maxY - minY);
+            }
+        }
+
+        for (Map<String, Object> n : nodes) {
+            String id = SimpleJson.str(n, "id", SimpleJson.str(n, "name", ""));
+            String name = SimpleJson.str(n, "name", "Action");
+            String nType = SimpleJson.str(n, "type", "Action");
+            String partId = SimpleJson.str(n, "partition_id", "");
+
+            IModelElement model;
+            boolean fitText = false;
+            int defW = 160, defH = 48;
+
+            if ("Initial".equalsIgnoreCase(nType)) {
+                IInitialNode m = factory.createInitialNode();
+                m.setName(name);
+                model = m;
+                defW = 24; defH = 24;
+            } else if ("Final".equalsIgnoreCase(nType)) {
+                IActivityFinalNode m = factory.createActivityFinalNode();
+                m.setName(name);
+                model = m;
+                defW = 24; defH = 24;
+            } else if ("FlowFinal".equalsIgnoreCase(nType)) {
+                IFlowFinalNode m = factory.createFlowFinalNode();
+                m.setName(name);
+                model = m;
+                defW = 24; defH = 24;
+            } else if ("Decision".equalsIgnoreCase(nType)) {
+                IDecisionNode m = factory.createDecisionNode();
+                m.setName(name);
+                model = m;
+                defW = 36; defH = 36;
+            } else if ("Merge".equalsIgnoreCase(nType)) {
+                IMergeNode m = factory.createMergeNode();
+                m.setName(name);
+                model = m;
+                defW = 36; defH = 36;
+            } else if ("Fork".equalsIgnoreCase(nType)) {
+                IForkNode m = factory.createForkNode();
+                m.setName(name);
+                model = m;
+                defW = 90; defH = 10;
+            } else if ("Join".equalsIgnoreCase(nType)) {
+                IJoinNode m = factory.createJoinNode();
+                m.setName(name);
+                model = m;
+                defW = 90; defH = 10;
+            } else {
+                IActivityAction m = factory.createActivityAction();
+                m.setName(name);
+                model = m;
+                fitText = true;
+            }
+            setDoc(model, SimpleJson.str(n, "description", ""));
+            modelById.put(id, model);
+
+            if (!partId.isEmpty() && partModels.containsKey(partId)) {
+                try {
+                    partModels.get(partId).addContainedElement(model);
+                } catch (Throwable ignored) {}
+            }
+
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, model);
+            applyHintBounds(shape, n, 120, 120, defW, defH);
+            if (fitText) {
+                fitLeafShape(shape);
+            }
+            shapeById.put(id, shape);
+
+            if (!partId.isEmpty() && partShapes.containsKey(partId)) {
+                partShapes.get(partId).addChild(shape);
+            }
+        }
+
+        for (Map<String, Object> f : flows) {
+            String srcId = SimpleJson.str(f, "source_id", "");
+            String tgtId = SimpleJson.str(f, "target_id", "");
+            String fType = SimpleJson.str(f, "type", "ControlFlow");
+            String guard = SimpleJson.str(f, "guard", "");
+            String fName = SimpleJson.str(f, "name", "");
+
+            IModelElement srcM = modelById.get(srcId);
+            IModelElement tgtM = modelById.get(tgtId);
+            IShapeUIModel srcS = shapeById.get(srcId);
+            IShapeUIModel tgtS = shapeById.get(tgtId);
+            if (srcM == null || tgtM == null || srcS == null || tgtS == null) continue;
+
+            String label = !guard.isEmpty() ? guard : fName;
+            if ("ObjectFlow".equalsIgnoreCase(fType)) {
+                IObjectFlow of = factory.createObjectFlow();
+                of.setFrom(srcM);
+                of.setTo(tgtM);
+                if (!label.isEmpty()) of.setName(label);
+                IDiagramElement conn = dm.createConnector(diagram, of, srcS, tgtS, null);
+                styleConnector(conn, connStyle, label, false);
+            } else {
+                IControlFlow cf = factory.createControlFlow();
+                cf.setFrom(srcM);
+                cf.setTo(tgtM);
+                if (!guard.isEmpty()) {
+                    cf.setGuard(guard.replace("[", "").replace("]", "").trim());
+                } else if (!fName.isEmpty()) {
+                    cf.setName(fName);
+                }
+                IDiagramElement conn = dm.createConnector(diagram, cf, srcS, tgtS, null);
+                styleConnector(conn, connStyle, label, false);
+            }
+        }
+
+        return !partitions.isEmpty();
+    }
+
+    // ---------------------------------------------------------
+    // 6. Deployment Diagram
+    // ---------------------------------------------------------
+    private static boolean renderDeploymentDiagram(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            Map<String, Object> spec,
+            Map<String, IModelElement> modelById,
+            Map<String, IShapeUIModel> shapeById,
+            int connStyle
+    ) {
+        IModelElementFactory factory = IModelElementFactory.instance();
+        List<Map<String, Object>> nodes = SimpleJson.listOfMaps(spec, "nodes");
+        List<Map<String, Object>> artifacts = SimpleJson.listOfMaps(spec, "artifacts");
+        List<Map<String, Object>> relations = SimpleJson.listOfMaps(spec, "relations");
+
+        Map<String, INode> nodeModels = new LinkedHashMap<String, INode>();
+        for (Map<String, Object> n : nodes) {
+            String id = SimpleJson.str(n, "id", SimpleJson.str(n, "name", ""));
+            String name = SimpleJson.str(n, "name", "Node");
+            String nType = SimpleJson.str(n, "node_type", "Node");
+
+            INode node = factory.createNode();
+            node.setName(name);
+            if ("Device".equalsIgnoreCase(nType)) {
+                node.addStereotype("device");
+            } else if ("ExecutionEnvironment".equalsIgnoreCase(nType)) {
+                node.addStereotype("executionEnvironment");
+            }
+            setDoc(node, SimpleJson.str(n, "description", ""));
+            nodeModels.put(id, node);
+            modelById.put(id, node);
+        }
+
+        // Wire nested node models
+        for (Map<String, Object> n : nodes) {
+            String id = SimpleJson.str(n, "id", SimpleJson.str(n, "name", ""));
+            String parentId = SimpleJson.str(n, "parent_id", "");
+            if (!parentId.isEmpty() && nodeModels.containsKey(parentId) && nodeModels.containsKey(id)) {
+                nodeModels.get(parentId).addChild(nodeModels.get(id));
+            }
+        }
+
+        // Create node shapes
+        for (Map<String, Object> n : nodes) {
+            String id = SimpleJson.str(n, "id", SimpleJson.str(n, "name", ""));
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, nodeModels.get(id));
+            applyHintBounds(shape, n, 60, 80, 300, 200);
+            shapeById.put(id, shape);
+        }
+
+        for (Map<String, Object> n : nodes) {
+            String id = SimpleJson.str(n, "id", SimpleJson.str(n, "name", ""));
+            String parentId = SimpleJson.str(n, "parent_id", "");
+            if (!parentId.isEmpty() && shapeById.containsKey(parentId) && shapeById.containsKey(id)) {
+                shapeById.get(parentId).addChild(shapeById.get(id));
+            }
+        }
+
+        // Artifacts
+        for (Map<String, Object> a : artifacts) {
+            String id = SimpleJson.str(a, "id", SimpleJson.str(a, "name", ""));
+            String name = SimpleJson.str(a, "name", "artifact");
+            String hostId = SimpleJson.str(a, "host_id", "");
+
+            IArtifact art = factory.createArtifact();
+            art.setName(name);
+            String fn = SimpleJson.str(a, "file_name", "");
+            if (!fn.isEmpty()) art.setFileName(fn);
+            setDoc(art, SimpleJson.str(a, "description", ""));
+
+            if (!hostId.isEmpty() && nodeModels.containsKey(hostId)) {
+                nodeModels.get(hostId).addChild(art);
+            }
+            modelById.put(id, art);
+
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, art);
+            applyHintBounds(shape, a, 100, 140, 190, 44);
+            fitLeafShape(shape);
+            shapeById.put(id, shape);
+
+            if (!hostId.isEmpty() && shapeById.containsKey(hostId)) {
+                shapeById.get(hostId).addChild(shape);
+            }
+        }
+
+        // Relations (CommunicationPath & Deployment)
+        for (Map<String, Object> r : relations) {
+            String srcId = SimpleJson.str(r, "source_id", "");
+            String tgtId = SimpleJson.str(r, "target_id", "");
+            String rType = SimpleJson.str(r, "type", "CommunicationPath");
+            String label = SimpleJson.str(r, "protocol", SimpleJson.str(r, "name", ""));
+
+            IModelElement srcM = modelById.get(srcId);
+            IModelElement tgtM = modelById.get(tgtId);
+            IShapeUIModel srcS = shapeById.get(srcId);
+            IShapeUIModel tgtS = shapeById.get(tgtId);
+            if (srcM == null || tgtM == null || srcS == null || tgtS == null) continue;
+
+            if ("Deployment".equalsIgnoreCase(rType)) {
+                IDeployment dep = factory.createDeployment();
+                dep.setFrom(srcM);
+                dep.setTo(tgtM);
+                IDiagramElement conn = dm.createConnector(diagram, dep, srcS, tgtS, null);
+                styleConnector(conn, connStyle, "", false);
+            } else {
+                IAssociation comm = factory.createAssociation();
+                comm.setFrom(srcM);
+                comm.setTo(tgtM);
+                if (!label.isEmpty()) comm.setName(label);
+                IDiagramElement conn = dm.createConnector(diagram, comm, srcS, tgtS, null);
+                styleConnector(conn, connStyle, label, false);
+            }
+        }
+
+        return true;
+    }
+
+    // ---------------------------------------------------------
+    // Universal Notes & Anchors
+    // ---------------------------------------------------------
+    private static void renderNotes(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            Map<String, Object> spec,
+            Map<String, IModelElement> modelById,
+            Map<String, IShapeUIModel> shapeById
+    ) {
+        IModelElementFactory factory = IModelElementFactory.instance();
+        List<Map<String, Object>> notes = SimpleJson.listOfMaps(spec, "notes");
+        int unattachedIdx = 0;
+
+        for (Map<String, Object> n : notes) {
+            String text = SimpleJson.str(n, "text", "");
+            if (text.isEmpty()) continue;
+            String targetId = SimpleJson.str(n, "target_id", "");
+
+            INOTE note = factory.createNOTE();
+            note.setDescription(text);
+
+            IShapeUIModel noteShape = (IShapeUIModel) dm.createDiagramElement(diagram, note);
+            if (n.containsKey("x") && n.containsKey("y")) {
+                applyHintBounds(noteShape, n, 60, 60, 220, 75);
+            } else {
+                noteShape.setBounds(60 + unattachedIdx * 240, 20, 220, 75);
+                unattachedIdx++;
+            }
+            fitLeafShape(noteShape);
+
+            if (!targetId.isEmpty() && modelById.containsKey(targetId) && shapeById.containsKey(targetId)) {
+                IAnchor anchor = factory.createAnchor();
+                anchor.setFrom(note);
+                anchor.setTo(modelById.get(targetId));
+                IDiagramElement conn = dm.createConnector(diagram, anchor, noteShape, shapeById.get(targetId), null);
+                styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "", false);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // Layout, Sizing, and Connector Styling Helpers
+    // ---------------------------------------------------------
+    private static void applyHintBounds(IShapeUIModel shape, Map<String, Object> spec, int defX, int defY, int defW, int defH) {
+        if (shape == null) return;
+        int x = SimpleJson.num(spec, "x", defX);
+        int y = SimpleJson.num(spec, "y", defY);
+        int w = Math.max(20, SimpleJson.num(spec, "w", defW));
+        int h = Math.max(10, SimpleJson.num(spec, "h", defH));
+        shape.setBounds(x, y, w, h);
+    }
+
+    private static void fitLeafShape(IShapeUIModel shape) {
+        if (shape == null) return;
+        try {
+            shape.setRequestResetCaption(true);
+            shape.setRequestResetCaptionSize(true);
+            shape.setRequestFitSize(true);
+            shape.fitSize();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void refitContainers(
+            List<Map<String, Object>> containers,
+            List<Map<String, Object>> children,
+            Map<String, IShapeUIModel> shapeById,
+            String parentKey,
+            int headerH,
+            int padX,
+            int padY
+    ) {
+        for (int i = containers.size() - 1; i >= 0; i--) {
+            Map<String, Object> c = containers.get(i);
+            String cid = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
+            IShapeUIModel cShape = shapeById.get(cid);
+            if (cShape == null) continue;
+
+            int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE;
+            boolean found = false;
+
+            for (Map<String, Object> ch : children) {
+                if (cid.equals(SimpleJson.str(ch, parentKey, ""))) {
+                    IShapeUIModel s = shapeById.get(SimpleJson.str(ch, "id", SimpleJson.str(ch, "name", "")));
+                    if (s != null) {
+                        minX = Math.min(minX, s.getX());
+                        minY = Math.min(minY, s.getY());
+                        maxX = Math.max(maxX, s.getX() + s.getWidth());
+                        maxY = Math.max(maxY, s.getY() + s.getHeight());
+                        found = true;
+                    }
+                }
+            }
+            for (Map<String, Object> sub : containers) {
+                if (cid.equals(SimpleJson.str(sub, "parent_id", ""))) {
+                    IShapeUIModel s = shapeById.get(SimpleJson.str(sub, "id", SimpleJson.str(sub, "name", "")));
+                    if (s != null) {
+                        minX = Math.min(minX, s.getX());
+                        minY = Math.min(minY, s.getY());
+                        maxX = Math.max(maxX, s.getX() + s.getWidth());
+                        maxY = Math.max(maxY, s.getY() + s.getHeight());
+                        found = true;
+                    }
+                }
+            }
+            if (found) {
+                cShape.setBounds(
+                        Math.max(20, minX - padX),
+                        Math.max(20, minY - headerH - padY),
+                        (maxX - minX) + 2 * padX,
+                        (maxY - minY) + headerH + 2 * padY
+                );
+            }
+        }
+    }
+
+    private static void styleConnector(IDiagramElement elem, int connStyle, String label, boolean showMult) {
+        if (!(elem instanceof IConnectorUIModel)) return;
+        IConnectorUIModel conn = (IConnectorUIModel) elem;
+        try {
+            conn.setConnectorStyle(connStyle);
+            conn.setConnectorLineJumps(IConnectorUIModel.CLJ_ARC);
+            if (label != null && !label.trim().isEmpty()) {
+                conn.setShowConnectorName(IDiagramUIModel.SHOW_CONNECTOR_NAME_YES);
+            } else {
+                conn.setShowConnectorName(IDiagramUIModel.SHOW_CONNECTOR_NAME_NO);
+            }
+            conn.setRequestResetCaption(true);
+            conn.setRequestResetCaptionSize(true);
+        } catch (Throwable ignored) {}
+
+        if (elem instanceof IAssociationUIModel) {
+            IAssociationUIModel assocUi = (IAssociationUIModel) elem;
+            try {
+                assocUi.setShowFromRoleName(false);
+                assocUi.setShowToRoleName(false);
+                assocUi.setShowFromMultiplicity(showMult);
+                assocUi.setShowToMultiplicity(showMult);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void applyConnectorStyleToDiagram(IDiagramUIModel diagram, int connStyle) {
+        try {
+            diagram.setConnectorStyle(connStyle);
+            IDiagramElement[] elems = diagram.toDiagramElementArray();
+            if (elems != null) {
+                for (IDiagramElement el : elems) {
+                    if (el instanceof IConnectorUIModel) {
+                        ((IConnectorUIModel) el).setConnectorStyle(connStyle);
+                        ((IConnectorUIModel) el).setConnectorLineJumps(IConnectorUIModel.CLJ_ARC);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void applyNativeLayout(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            String diagramType,
+            String layoutMode,
+            String connectorStyle,
+            boolean hasContainerNesting
+    ) {
+        String mode = (layoutMode != null ? layoutMode.trim().toLowerCase() : "auto");
+        if ("none".equals(mode)) {
+            return;
+        }
+
+        boolean wantOrthogonalRoute = (connectorStyle == null)
+                || connectorStyle.toLowerCase().contains("rectilinear")
+                || connectorStyle.toLowerCase().contains("orthogonal")
+                || "rounded".equalsIgnoreCase(connectorStyle);
+
+        try {
+            if ("hierarchical".equals(mode)) {
+                runHierarchicalLayout(dm, diagram, "StateDiagram".equalsIgnoreCase(diagramType));
+            } else if ("orthogonal".equals(mode)) {
+                runOrthogonalLayout(dm, diagram, 30);
+            } else if ("tree".equals(mode)) {
+                dm.layout(diagram, DiagramManager.LAYOUT_DIRECTED_TREE);
+            } else if ("organic".equals(mode)) {
+                dm.layout(diagram, DiagramManager.LAYOUT_SMART_ORGANIC_LAYOUT);
+            } else if ("route_only".equals(mode)) {
+                // Keep hint coordinates, only route edges & labels
+            } else {
+                // Smart 'auto' mode tailored to each diagram type
+                if ("ERDiagram".equalsIgnoreCase(diagramType)) {
+                    runOrthogonalLayout(dm, diagram, 35);
+                } else if ("ClassDiagram".equalsIgnoreCase(diagramType) && !hasContainerNesting) {
+                    runHierarchicalLayout(dm, diagram, false);
+                } else if ("StateDiagram".equalsIgnoreCase(diagramType)) {
+                    runHierarchicalLayout(dm, diagram, true);
+                } else if ("ActivityDiagram".equalsIgnoreCase(diagramType) && !hasContainerNesting) {
+                    runHierarchicalLayout(dm, diagram, false);
+                }
+                // UseCase (with System Boundary), Swimlane Activity, Nested Package Class, and Deployment
+                // preserve their structured tier/container coordinates and receive native edge + label routing below.
+            }
+
+            // Route connectors cleanly around shapes (avoiding overlaps and minimizing crossings)
+            if (wantOrthogonalRoute && !"UseCaseDiagram".equalsIgnoreCase(diagramType)) {
+                runOrthogonalEdgeRouter(dm, diagram);
+            }
+
+            // Run VP's native label layout so connector captions never overlap each other or boxes
+            try {
+                dm.layout(diagram, DiagramManager.LAYOUT_LABEL);
+            } catch (Throwable ignored) {}
+
+        } catch (Throwable ex) {
+            System.err.println("[MCP Plugin] Layout warning: " + ex.getMessage());
+        }
+    }
+
+    /**
+     * Configure VP's Hierarchical LayoutOption via reflection (version-safe across VP 14-18+,
+     * also works when openapi.jar strips InnerClasses metadata), falling back to LAYOUT_HIERARCHIC.
+     */
+    private static void runHierarchicalLayout(DiagramManager dm, IDiagramUIModel diagram, boolean leftToRight) {
+        try {
+            Object opt = dm.getClass().getMethod("createHierarchicalLayoutOption").invoke(dm);
+            if (opt instanceof LayoutOption) {
+                invokeSetter(opt, "setMinimumLayerDistance", int.class, Integer.valueOf(leftToRight ? 110 : 90));
+                invokeSetter(opt, "setMinimumShapeDistance", int.class, Integer.valueOf(leftToRight ? 70 : 60));
+                invokeSetter(opt, "setMinimumConnectorDistance", int.class, Integer.valueOf(25));
+                Object orient = getStaticField("com.vp.plugin.diagram.LayoutOption$Orientation", leftToRight ? "LeftToRight" : "TopToBottom");
+                if (orient != null) {
+                    invokeSetter(opt, "setOrientation", orient.getClass(), orient);
+                }
+                Object connStyle = getStaticField("com.vp.plugin.diagram.LayoutOption$ConnectorStyle", "Orthogonal");
+                if (connStyle != null) {
+                    invokeSetter(opt, "setConnectorStyle", connStyle.getClass(), connStyle);
+                }
+                dm.openAndLayoutDiagram(diagram, (LayoutOption) opt);
+                return;
+            }
+        } catch (Throwable ignored) {}
+        dm.layout(diagram, DiagramManager.LAYOUT_HIERARCHIC);
+    }
+
+    private static void runOrthogonalLayout(DiagramManager dm, IDiagramUIModel diagram, int gridSize) {
+        try {
+            Object opt = dm.getClass().getMethod("createOrthogonalLayoutOption").invoke(dm);
+            if (opt instanceof LayoutOption) {
+                invokeSetter(opt, "setLayoutGridSize", int.class, Integer.valueOf(gridSize));
+                dm.openAndLayoutDiagram(diagram, (LayoutOption) opt);
+                return;
+            }
+        } catch (Throwable ignored) {}
+        dm.layout(diagram, DiagramManager.LAYOUT_ORTHOGONAL);
+    }
+
+    private static void runOrthogonalEdgeRouter(DiagramManager dm, IDiagramUIModel diagram) {
+        try {
+            Object router = dm.getClass().getMethod("createOrthogonalEdgeRouterLayoutOption").invoke(dm);
+            if (router instanceof LayoutOption) {
+                invokeSetter(router, "setLocalCrossingMinimization", boolean.class, Boolean.TRUE);
+                invokeSetter(router, "setMinimumDistance", int.class, Integer.valueOf(20));
+                invokeSetter(router, "setMinimumDistanceToNode", int.class, Integer.valueOf(20));
+                Object style = getStaticField("com.vp.plugin.diagram.LayoutOption$RoutingStyle", "PreferMiddle");
+                if (style != null) {
+                    invokeSetter(router, "setRoutingStyle", style.getClass(), style);
+                }
+                dm.openAndLayoutDiagram(diagram, (LayoutOption) router);
+                return;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            dm.layout(diagram, DiagramManager.LAYOUT_ROUTE_CONNECTORS_ORTHOGONAL);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void invokeSetter(Object target, String methodName, Class<?> paramType, Object value) {
+        try {
+            target.getClass().getMethod(methodName, paramType).invoke(target, value);
+        } catch (Throwable ignored) {}
+    }
+
+    private static Object getStaticField(String className, String fieldName) {
+        try {
+            Class<?> cls = Class.forName(className);
+            return cls.getField(fieldName).get(null);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void setDoc(IModelElement elem, String doc) {
+        if (elem == null || doc == null || doc.trim().isEmpty()) return;
+        try {
+            elem.setDocumentation(doc.trim());
+        } catch (Throwable ignored) {}
+    }
+}

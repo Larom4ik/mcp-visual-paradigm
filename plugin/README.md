@@ -1,53 +1,38 @@
 # MCP Visual Paradigm Java Plugin
 
-Нативный Java-плагин для САПР Visual Paradigm 18.1+, обеспечивающий прямую двустороннюю интеграцию между AI/MCP-сервером и рабочей областью Visual Paradigm.
+Universal native Java plugin for **Visual Paradigm 14.x / 15.x / 16.x / 17.x / 18.x+** (CE, SE, PE, EE), compiled to Java 8 bytecode for compatibility with all bundled JREs (Java 8, 11, 17, 21).
 
-## Возможности
+## Capabilities
 
-1. **Кнопка в главном меню Visual Paradigm**:
-   - Пункт меню `MCP AI > Import MCP Diagram (XMI)...`
-   - Открывает стандартный диалог выбора файла с фильтром по `.xmi` и `.xml` и мгновенно импортирует диаграмму в активный проект без ручного блуждания по длинным меню.
+1. **Native OpenAPI Rendering (`POST /render`) — No XMI Required**:
+   - Directly creates UML and ERD models (`IClass`, `IPackage`, `IDBTable`, `IDBColumn`, `IDBForeignKey`, `IActor`, `IUseCase`, `ISystem`, `IState2`, `IActivityAction`, `IActivitySwimlane2`, `INode`, `IArtifact`, `INOTE`) via Visual Paradigm's official `IModelElementFactory` and `DiagramManager`.
+   - Automatically calls `fitSize()` and resets captions so text is never clipped or overlapping.
+   - Runs Visual Paradigm's built-in layout algorithms (`Hierarchical`, `Orthogonal`, `DirectedTree`, `SmartOrganic`), **Orthogonal Edge Router** (`setLocalCrossingMinimization(true)`), and **Label Layout** for clean right-angle connectors with arc line jumps.
+   - Replaces existing diagrams of the same name cleanly instead of creating duplicates.
 
-2. **Встроенный фоновый сервер Live Sync (`http://127.0.0.1:19842`)**:
-   - Автоматически запускается вместе с Visual Paradigm.
-   - Позволяет внешним процессам (нашему Python MCP-серверу, curl, скриптам) посылать команды на импорт XMI на лету.
-   - Все операции с моделью и диаграммами безопасно делегируются в основной UI-поток Visual Paradigm (Swing Event Dispatch Thread).
+2. **On-Demand Layout & Live Project Inspection**:
+   - `POST /layout` — re-runs Visual Paradigm's layout & orthogonal connector routing on any open diagram.
+   - `GET /project` — returns a compact JSON inventory of diagrams and shapes in the open `.vpp` project.
+   - `POST /export_image` — exports any diagram to PNG on demand.
+   - `POST /import` — backwards-compatible XMI 2.1 import with optional post-import orthogonal connector routing.
+   - `GET /health` — status, protocol version (`2.0`), Java runtime, and active project info.
 
-## REST API Live Sync Сервера
+3. **Menu & Ribbon Controls (`MCP` menu / `Plugins` toolbar)**:
+   - **Connect** / **Disconnect** — start or stop the local HTTP bridge on `127.0.0.1:19842`.
+   - **Import XMI** — one-click manual `.xmi` / `.xml` file import dialog.
 
-### 1. Проверка состояния
-* **Запрос**: `GET http://127.0.0.1:19842/health` (или `/status`)
-* **Ответ**:
-  ```json
-  {"status":"ok","app":"Visual Paradigm","project":"MyProject"}
-  ```
+## Installation
 
-### 2. Мгновенный импорт XMI
-* **Запрос**: `POST http://127.0.0.1:19842/import?file=C:\path\to\model.xmi`
-* **Или через тело запроса**:
-  ```bash
-  curl -X POST http://127.0.0.1:19842/import -H "Content-Type: application/json" -d "{\"file\":\"E:\\\\mcp-visual-paradigm\\\\enterprise_system.xmi\"}"
-  ```
-* **Ответ**:
-  ```json
-  {"success":true,"message":"Import initiated for enterprise_system.xmi"}
-  ```
-
-## Сборка и установка
-
-Плагин собирается с помощью PowerShell-скрипта `build.ps1`, компилирующего исходный код под целевую версию Java 11 (стандартная среда исполнения Visual Paradigm 18.1):
+Run `install_plugin.bat` from the repository root, or run the PowerShell script directly:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
+powershell -ExecutionPolicy Bypass -File plugin/build.ps1
 ```
 
-Скрипт автоматически:
-1. Компилирует классы против `openapi.jar` из каталога Visual Paradigm.
-2. Собирает архив `lib/mcp-plugin.jar`.
-3. Устанавливает плагин в каталог плагинов пользователя:
-   `%APPDATA%\VisualParadigm\plugins\com.mcp.visualparadigm\`
-4. Формирует дистрибутивный zip-архив `dist/mcp-visualparadigm-plugin.zip`.
+`build.ps1` automatically:
+1. Detects any installed Visual Paradigm version via `%APPDATA%\VisualParadigm\.vpsuite_installation.xml`, `Program Files`, and `Program Files (x86)` (or accepts `-VpDir "C:\Path\To\Visual Paradigm"`).
+2. Compiles Java sources to universal **Java 8 bytecode** (`--release 8` / `-source 8 -target 8`).
+3. Falls back to deploying the prebuilt universal `plugin/lib/mcp-plugin.jar` if no JDK is installed (`-DeployOnly`).
+4. Deploys the plugin to `%APPDATA%\VisualParadigm\plugins\com.mcp.visualparadigm\`.
 
-## Активация плагина
-
-После выполнения `build.ps1` достаточно запустить или перезапустить Visual Paradigm. В главном меню появится вкладка **MCP AI**, а в правом нижнем углу всплывет уведомление о запуске Live Sync Server.
+Restart Visual Paradigm to activate the plugin.
