@@ -213,6 +213,7 @@ class RelationModel(BaseNode):
     target_multiplicity: str = Field(default="", description="Multiplicity at target end (e.g. '0..1', '1', '*')")
     trigger_event: str = Field(default="", description="Trigger event name for state transitions")
     guard_condition: str = Field(default="", description="Optional guard condition expression, e.g. '[balance >= total]'")
+    extension_point: str = Field(default="", description="Named extension point for UML Use Case <<extend>> relationships")
 
     @model_validator(mode="after")
     def validate_rules(self) -> "RelationModel":
@@ -380,6 +381,30 @@ class DeploymentRelation(RelationModel):
     protocol: str = Field(default="", description="Network protocol or port (e.g. 'HTTPS (Port 443)', 'TCP/IP (5432)')")
 
 
+# ---------------------------------------------------------
+# 9. Component Diagram Models
+# ---------------------------------------------------------
+
+ComponentElementType = Literal["Component", "Interface"]
+ComponentRelationType = Literal["Dependency", "Usage", "Realization", "Association"]
+
+
+class ComponentNode(BaseNode):
+    """Represents a software Component or Interface in a UML Component Diagram."""
+
+    name: str = Field(..., min_length=1, description="Component or Interface name")
+    component_type: ComponentElementType = Field(default="Component", description="Component or Interface")
+    stereotype: str = Field(default="", description="Optional stereotype (e.g. 'service', 'database', 'spa')")
+    parent_component_id: Optional[str] = Field(default=None, description="Optional parent component ID for nesting")
+    ports: list[str] = Field(default_factory=list, description="Optional port names exposed by this component")
+
+
+class ComponentRelation(RelationModel):
+    """Represents Dependency, Usage (required interface), Realization (provided interface), or Association."""
+
+    type: str = Field(default="Dependency", description="Dependency, Usage, Realization, Association")
+
+
 # Backwards compatibility aliases
 ClassRelation = RelationModel
 ERRelation = RelationModel
@@ -392,5 +417,6 @@ ActivityPartition = ActivityPartitionNode
 DeploymentNode = DeployNode
 ArtifactModel = ArtifactNode
 DeploymentRelationModel = DeploymentRelation
+ComponentModel = ComponentNode
 
 

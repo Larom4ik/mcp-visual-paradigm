@@ -369,6 +369,30 @@ def get_state_diagram_blueprint() -> Dict[str, Any]:
     }
 
 
+def get_component_diagram_blueprint() -> Dict[str, Any]:
+    """Return a canonical 3-Tier Web Application Component Diagram blueprint."""
+    return {
+        "project_name": "EnterpriseComponentArchitecture",
+        "diagram_name": "Component Architecture",
+        "components": [
+            "React SPA [spa]",
+            "REST API [interface]",
+            "ASP.NET Core Backend [service]",
+            "AuthController @ASP.NET Core Backend",
+            "BusinessServices @ASP.NET Core Backend",
+            "Entity Framework Core @ASP.NET Core Backend",
+            "PostgreSQL Database [database]",
+        ],
+        "relations": [
+            "React SPA ..> REST API <<use>>",
+            "ASP.NET Core Backend ..|> REST API",
+            "AuthController ..> BusinessServices",
+            "BusinessServices ..> Entity Framework Core",
+            "Entity Framework Core ..> PostgreSQL Database : TCP/5432",
+        ],
+    }
+
+
 def get_architecture_blueprint(diagram_type: str, domain: str = "enterprise") -> Dict[str, Any]:
     """Retrieve the canonical golden specification blueprint for the requested diagram type."""
     norm = (diagram_type or "class").strip().lower().replace("_", "").replace(" ", "").replace("-", "")
@@ -378,6 +402,8 @@ def get_architecture_blueprint(diagram_type: str, domain: str = "enterprise") ->
         bp = get_activity_diagram_blueprint()
     elif "deploy" in norm:
         bp = get_deployment_diagram_blueprint()
+    elif "comp" in norm:
+        bp = get_component_diagram_blueprint()
     elif "usecase" in norm or "uc" in norm:
         bp = get_use_case_diagram_blueprint()
     elif "erd" in norm or "entity" in norm or "database" in norm:

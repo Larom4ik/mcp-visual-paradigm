@@ -49,14 +49,15 @@ Orthogonal Edge Router & Label Layout
 
 ---
 
-## Supported Diagrams (6 Types)
+## Supported Diagrams (7 Types)
 
 1. **UML Class Diagram** — nested packages, classes, abstract classes, interfaces, attributes, methods, `Composition`, `Aggregation`, `Generalization`, `Realization`, `Dependency`, `Association`, notes.
 2. **ER Diagram (Physical Database Schema)** — `DBTable`, `DBColumn`, PostgreSQL & ANSI SQL types (`uuid`, `int4`, `int8`, `varchar`, `text`, `numeric`, `timestamp with time zone`, `bool`, `bytea`, etc.), strict single-PK validation, identifying & non-identifying foreign keys (`1:1`, `1:N`, `N:1`, `M:N`).
-3. **UML Use Case Diagram** — primary/secondary actors, system boundary containment, `Association`, `«Include»`, `«Extend»`.
+3. **UML Use Case Diagram** — primary/secondary actors, system boundary containment, `Association`, `«Include»`, `«Extend»` with named extension points.
 4. **UML State Machine Diagram** — `Initial`, `State` (with `entry`, `do`, `exit`), `Final`, guarded transitions, branch-aware layered layout.
 5. **UML Activity Diagram** — flow-aligned swimlanes (`ActivityPartition`), `Initial`, `Action`, `Decision`, `Merge`, `Fork`, `Join`, `Final`, `FlowFinal`, guarded `ControlFlow` & `ObjectFlow`.
 6. **UML Deployment Diagram** — tiered infrastructure (`Node`, `Device`, nested `ExecutionEnvironment`), deployed `Artifact`s, protocol-labeled `CommunicationPath`s, `«deploy»` links.
+7. **UML Component Diagram** — nested components, stereotypes, ports, provided/required interfaces (`Realization`, `Usage`), `Dependency`, `Association`.
 
 ---
 

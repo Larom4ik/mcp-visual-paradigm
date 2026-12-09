@@ -18,6 +18,7 @@ try:
         ArtifactNode,
         BaseNode,
         ClassNode,
+        ComponentNode,
         DeployNode,
         EntityNode,
         PackageNode,
@@ -34,6 +35,7 @@ except ImportError:
         ArtifactNode,
         BaseNode,
         ClassNode,
+        ComponentNode,
         DeployNode,
         EntityNode,
         PackageNode,
@@ -1113,6 +1115,130 @@ class DeploymentTopologyLayout:
                 max_tier_w = max(max_tier_w, nw)
 
             curr_x += max_tier_w + self.tier_gap_x
+
+        return placements
+
+
+# ---------------------------------------------------------
+# 7. Component Diagram Architecture Layout Engine
+# ---------------------------------------------------------
+
+class ComponentArchitectureLayout:
+    """Calculates clean left-to-right layered layout for UML Components, nested sub-components, and Interfaces."""
+
+    def __init__(self, start_x: int = 60, start_y: int = 80, col_gap_x: int = 120, row_gap_y: int = 65) -> None:
+        self.start_x = start_x
+        self.start_y = start_y
+        self.col_gap_x = col_gap_x
+        self.row_gap_y = row_gap_y
+
+    def _layout_subtree(
+        self,
+        comp: ComponentNode,
+        children_map: dict[str, list[ComponentNode]],
+    ) -> tuple[dict[str, NodePlacement], int, int]:
+        local: dict[str, NodePlacement] = {}
+        kids = children_map.get(comp.id, [])
+        if not kids:
+            if comp.component_type == "Interface":
+                w = max(140, int(len(comp.name) * 8.5) + 32)
+                h = 54
+            else:
+                w = max(190, int(len(comp.name) * 8.5) + 46)
+                h = 64
+            local[comp.id] = NodePlacement(
+                node_id=comp.id,
+                shape_id=f"shape_{comp.id}",
+                x=0,
+                y=0,
+                width=w,
+                height=h,
+                parent_shape_id=f"shape_{comp.parent_component_id}" if comp.parent_component_id else None,
+            )
+            return local, w, h
+
+        pad_x = 28
+        header_h = 56
+        gap_y = 22
+        inner_w = max(260, int(len(comp.name) * 9) + 60)
+        curr_y = header_h
+
+        for kid in kids:
+            k_local, kw, kh = self._layout_subtree(kid, children_map)
+            inner_w = max(inner_w, kw + 2 * pad_x)
+            for nid, kp in k_local.items():
+                kp.x += pad_x
+                kp.y += curr_y
+                if nid == kid.id:
+                    kp.parent_shape_id = f"shape_{comp.id}"
+                local[nid] = kp
+            curr_y += kh + gap_y
+
+        total_h = max(130, curr_y + 18)
+        local[comp.id] = NodePlacement(
+            node_id=comp.id,
+            shape_id=f"shape_{comp.id}",
+            x=0,
+            y=0,
+            width=inner_w,
+            height=total_h,
+            parent_shape_id=f"shape_{comp.parent_component_id}" if comp.parent_component_id else None,
+        )
+        return local, inner_w, total_h
+
+    def layout(self, state: "ProjectState") -> dict[str, NodePlacement]:
+        placements: dict[str, NodePlacement] = {}
+        if not state.components:
+            return placements
+
+        children_map: dict[str, list[ComponentNode]] = {}
+        roots: list[ComponentNode] = []
+        for comp in state.components.values():
+            if comp.parent_component_id and comp.parent_component_id in state.components and comp.parent_component_id != comp.id:
+                children_map.setdefault(comp.parent_component_id, []).append(comp)
+            else:
+                roots.append(comp)
+
+        root_ids = {c.id for c in roots}
+        # Map any nested node up to its root for column depth assignment
+        def _root_of(cid: str) -> str:
+            seen = set()
+            curr = cid
+            while curr in state.components and state.components[curr].parent_component_id in state.components and curr not in seen:
+                seen.add(curr)
+                curr = state.components[curr].parent_component_id  # type: ignore
+            return curr
+
+        depth: dict[str, int] = {r.id: 0 for r in roots}
+        for _ in range(len(roots) + 1):
+            changed = False
+            for rel in state.component_relations:
+                rs = _root_of(rel.source_id)
+                rt = _root_of(rel.target_id)
+                if rs in root_ids and rt in root_ids and rs != rt:
+                    if depth[rt] < depth[rs] + 1 and depth[rs] + 1 <= len(roots):
+                        depth[rt] = depth[rs] + 1
+                        changed = True
+            if not changed:
+                break
+
+        cols: dict[int, list[ComponentNode]] = {}
+        for r in roots:
+            cols.setdefault(depth.get(r.id, 0), []).append(r)
+
+        curr_x = self.start_x
+        for col_idx in sorted(cols.keys()):
+            curr_y = self.start_y
+            max_col_w = 180
+            for comp in cols[col_idx]:
+                sub_p, cw, ch = self._layout_subtree(comp, children_map)
+                for nid, p in sub_p.items():
+                    p.x += curr_x
+                    p.y += curr_y
+                    placements[nid] = p
+                curr_y += ch + self.row_gap_y
+                max_col_w = max(max_col_w, cw)
+            curr_x += max_col_w + self.col_gap_x
 
         return placements
 

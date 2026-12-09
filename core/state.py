@@ -9,6 +9,7 @@ from core.models import (
     ArtifactNode,
     BaseNode,
     ClassNode,
+    ComponentNode,
     DeployNode,
     EntityNode,
     NoteNode,
@@ -69,6 +70,7 @@ class ProjectState:
             self.activity_partitions: dict[str, ActivityPartitionNode] = {}
             self.deployment_nodes: dict[str, DeployNode] = {}
             self.deployment_artifacts: dict[str, ArtifactNode] = {}
+            self.components: dict[str, ComponentNode] = {}
             self.notes: dict[str, NoteNode] = {}
             self.system_boundary: Optional[SystemBoundaryNode] = None
             self.diagram_names: dict[str, str] = {}
@@ -89,6 +91,7 @@ class ProjectState:
             self.activity_partitions.clear()
             self.deployment_nodes.clear()
             self.deployment_artifacts.clear()
+            self.components.clear()
             self.notes.clear()
             self.system_boundary = None
             self.diagram_names.clear()
@@ -127,6 +130,8 @@ class ProjectState:
                 self.deployment_nodes[node.id] = node
             elif isinstance(node, ArtifactNode):
                 self.deployment_artifacts[node.id] = node
+            elif isinstance(node, ComponentNode):
+                self.components[node.id] = node
             elif isinstance(node, NoteNode):
                 self.notes[node.id] = node
             elif isinstance(node, SystemBoundaryNode):
@@ -164,6 +169,8 @@ class ProjectState:
                 return self.deployment_nodes[node_id]
             if node_id in self.deployment_artifacts:
                 return self.deployment_artifacts[node_id]
+            if node_id in self.components:
+                return self.components[node_id]
             if node_id in self.notes:
                 return self.notes[node_id]
             if self.system_boundary and self.system_boundary.id == node_id:
@@ -184,6 +191,7 @@ class ProjectState:
                 self.activity_partitions,
                 self.deployment_nodes,
                 self.deployment_artifacts,
+                self.components,
                 self.notes,
             )
             # 1. Exact match
@@ -365,6 +373,16 @@ class ProjectState:
                     return art
             return None
 
+    def find_component(self, identifier: str) -> Optional[ComponentNode]:
+        """Find a ComponentNode by ID or Name."""
+        with self._lock:
+            if identifier in self.components:
+                return self.components[identifier]
+            for comp in self.components.values():
+                if comp.name == identifier or comp.name.lower() == identifier.lower():
+                    return comp
+            return None
+
     def set_state_behavior(
         self,
         state_ref: str,
@@ -444,6 +462,14 @@ class ProjectState:
             if r.type in ("CommunicationPath", "Deployment", "Manifestation")
             or (r.source_id in self.deployment_nodes or r.target_id in self.deployment_nodes
                 or r.source_id in self.deployment_artifacts or r.target_id in self.deployment_artifacts)
+        ]
+        return _RelationList(items, self)
+
+    @property
+    def component_relations(self) -> list[RelationModel]:
+        items = [
+            r for r in self.relations
+            if r.source_id in self.components and r.target_id in self.components
         ]
         return _RelationList(items, self)
 

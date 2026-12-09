@@ -25,6 +25,8 @@ from core.dsl_parser import (
     parse_class_method,
     parse_class_relation,
     parse_comm_path,
+    parse_component_node,
+    parse_component_relation,
     parse_deployment_node,
     parse_er_column,
     parse_er_relation,
@@ -46,6 +48,8 @@ from core.models import (
     ClassRelation,
     ClassRelationType,
     ColumnModel,
+    ComponentNode,
+    ComponentRelation,
     DeployNode,
     DeploymentRelation,
     EntityNode,
@@ -142,11 +146,12 @@ def _norm_diagram_type(dtype: str) -> str:
         "state": "StateDiagram", "state_machine": "StateDiagram", "statemachine": "StateDiagram", "state_diagram": "StateDiagram", "statediagram": "StateDiagram",
         "activity": "ActivityDiagram", "activity_diagram": "ActivityDiagram", "activitydiagram": "ActivityDiagram", "workflow": "ActivityDiagram",
         "deployment": "DeploymentDiagram", "deployment_diagram": "DeploymentDiagram", "deploymentdiagram": "DeploymentDiagram", "infra": "DeploymentDiagram",
+        "component": "ComponentDiagram", "component_diagram": "ComponentDiagram", "componentdiagram": "ComponentDiagram", "components": "ComponentDiagram",
         "batch": "Batch", "all": "Batch",
     }
     if norm not in mapping:
         raise ValueError(
-            f"Unknown diagram_type '{dtype}'. Use one of: class, erd, use_case, state, activity, deployment, batch."
+            f"Unknown diagram_type '{dtype}'. Use one of: class, erd, use_case, state, activity, deployment, component, batch."
         )
     return mapping[norm]
 
@@ -372,7 +377,10 @@ def _populate_use_cases(spec: dict[str, Any], warnings: list[str]) -> None:
         if not src or not tgt or (rtype in ("Include", "Extend") and src.id == tgt.id):
             warnings.append(f"Skipped invalid UC relation [{rtype}]: {r.get('source')} -> {r.get('target')}.")
             continue
-        state.add_relation(UCRelation(source_id=src.id, target_id=tgt.id, type=rtype))
+        ext_pt = ""
+        if rtype == "Extend":
+            ext_pt = str(r.get("extension_point", "")).strip() or src.name
+        state.add_relation(UCRelation(source_id=src.id, target_id=tgt.id, type=rtype, extension_point=ext_pt))
 
 
 def _populate_states(spec: dict[str, Any], warnings: list[str]) -> None:
@@ -543,6 +551,52 @@ def _populate_deployment(spec: dict[str, Any], warnings: list[str]) -> None:
                 state.add_relation(DeploymentRelation(source_id=art.id, target_id=node.id, type="Deployment", name="«deploy»"))
 
 
+def _populate_components(spec: dict[str, Any], warnings: list[str]) -> None:
+    raw_comps = spec.get("components", spec.get("nodes", []))
+    parsed = [parse_component_node(c) for c in raw_comps]
+
+    # Pass 1: create components & interfaces
+    for c in parsed:
+        name = (c.get("name") or "").strip()
+        if not name or state.find_component(name):
+            continue
+        ct_raw = str(c.get("component_type", c.get("type", "Component"))).strip().lower()
+        ct = "Interface" if ct_raw == "interface" else "Component"
+        state.add_node(
+            ComponentNode(
+                name=name,
+                component_type=ct,  # type: ignore
+                stereotype=str(c.get("stereotype", "")).strip(),
+                ports=[str(p).strip() for p in c.get("ports", []) if str(p).strip()],
+                description=c.get("description", ""),
+            )
+        )
+
+    # Pass 2: link nested sub-components
+    for c in parsed:
+        name = (c.get("name") or "").strip()
+        parent_ref = c.get("parent") or c.get("parent_component")
+        if name and parent_ref:
+            comp = state.find_component(name)
+            parent = state.find_component(str(parent_ref).strip())
+            if comp and parent and comp.id != parent.id:
+                comp.parent_component_id = parent.id
+
+    # Pass 3: relations
+    for r_raw in spec.get("relations", spec.get("component_relations", [])):
+        r = parse_component_relation(r_raw)
+        if not r.get("source") or not r.get("target"):
+            continue
+        src = state.find_component(r["source"])
+        tgt = state.find_component(r["target"])
+        if not src or not tgt:
+            warnings.append(f"Skipped component relation: {r.get('source')} -> {r.get('target')}.")
+            continue
+        rt_raw = str(r.get("type", "Dependency")).strip().capitalize()
+        rt = rt_raw if rt_raw in ("Dependency", "Usage", "Realization", "Association") else "Dependency"
+        state.add_relation(ComponentRelation(source_id=src.id, target_id=tgt.id, type=rt, name=str(r.get("name", "")).strip()))
+
+
 def _populate_notes(spec: dict[str, Any]) -> None:
     for n in spec.get("notes", []):
         if isinstance(n, str) and n.strip():
@@ -664,6 +718,8 @@ def build_diagram(
             _populate_activity(spec, warnings)
         elif canonical == "DeploymentDiagram":
             _populate_deployment(spec, warnings)
+        elif canonical == "ComponentDiagram":
+            _populate_components(spec, warnings)
         elif canonical == "Batch":
             _populate_classes(spec, warnings)
             _populate_erd(spec, warnings)
@@ -671,6 +727,7 @@ def build_diagram(
             _populate_states(spec, warnings)
             _populate_activity(spec, warnings)
             _populate_deployment(spec, warnings)
+            _populate_components(spec, warnings)
         _populate_notes(spec)
 
         lint_report = ArchitectureLinter(state).lint(auto_fix=True)
@@ -780,6 +837,8 @@ def patch_diagram(
                     _populate_activity({"flows": [rel_val]}, warnings)
                 elif diag == "DeploymentDiagram":
                     _populate_deployment({"paths": [rel_val]}, warnings)
+                elif diag == "ComponentDiagram":
+                    _populate_components({"relations": [rel_val]}, warnings)
                 applied.append(f"+rel ({diag})")
                 touched.add(diag)
             elif op == "add_note":
@@ -860,7 +919,7 @@ def inspect_project(source: str = "auto", diagram_name: str = "") -> str:
             f"Classes={len(state.classes)} (Pkgs={len(state.packages)}, Rels={len(state.class_relations)}) | "
             f"ERD={len(state.entities)} (FKs={len(state.er_relations)}) | "
             f"UC={len(state.actors)} actors/{len(state.use_cases)} cases | "
-            f"States={len(state.states)} | Activity={len(state.activity_nodes)} | Deploy={len(state.deployment_nodes)}"
+            f"States={len(state.states)} | Activity={len(state.activity_nodes)} | Deploy={len(state.deployment_nodes)} | Components={len(state.components)}"
         )
         if state.classes:
             lines.append("  Classes: " + ", ".join(c.name for c in state.classes.values()))

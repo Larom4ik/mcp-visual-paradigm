@@ -20,6 +20,7 @@ from core.sanitizer import (
 from core.state import ProjectState
 from exporters.layout_engine import (
     ActivityFlowLayout,
+    ComponentArchitectureLayout,
     DeploymentTopologyLayout,
     ERDClusterLayout,
     HierarchicalClassLayout,
@@ -259,6 +260,7 @@ def build_native_render_payload(
                 "target_id": rel.target_id,
                 "type": rel.type,
                 "name": sanitize_use_case_relation(rel.type, rel.name),
+                "extension_point": getattr(rel, "extension_point", "") or "",
             }
             for rel in state.uc_relations
         ]
@@ -415,6 +417,44 @@ def build_native_render_payload(
                 set(state.deployment_nodes.keys()) | set(state.deployment_artifacts.keys()),
                 placements,
             ),
+        })
+
+    # 7. Component Diagram
+    if state.components and (wanted is None or "componentdiagram" in wanted or "component" in wanted):
+        placements = ComponentArchitectureLayout(start_x=60, start_y=80, col_gap_x=120, row_gap_y=65).layout(state)
+        comps_out = []
+        for cid, comp in state.components.items():
+            item = {
+                "id": cid,
+                "name": comp.name,
+                "component_type": comp.component_type,
+                "stereotype": comp.stereotype,
+                "parent_id": comp.parent_component_id or "",
+                "ports": list(comp.ports),
+                "description": comp.description,
+            }
+            item.update(_bounds_dict(placements.get(cid)))
+            comps_out.append(item)
+
+        rels_out = [
+            {
+                "source_id": rel.source_id,
+                "target_id": rel.target_id,
+                "type": rel.type,
+                "name": rel.name,
+            }
+            for rel in state.component_relations
+        ]
+
+        diagrams.append({
+            "type": "ComponentDiagram",
+            "name": state.diagram_names.get("ComponentDiagram", "Component Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "components": comps_out,
+            "relations": rels_out,
+            "notes": _collect_notes(state, set(state.components.keys()), placements),
         })
 
     return {

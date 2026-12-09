@@ -9,6 +9,7 @@ import com.vp.plugin.diagram.IDiagramUIModel;
 import com.vp.plugin.diagram.IShapeUIModel;
 import com.vp.plugin.diagram.LayoutOption;
 import com.vp.plugin.diagram.connector.IAssociationUIModel;
+import com.vp.plugin.diagram.shape.ISystemUIModel;
 import com.vp.plugin.model.IActivity;
 import com.vp.plugin.model.IActivityAction;
 import com.vp.plugin.model.IActivityFinalNode;
@@ -21,6 +22,7 @@ import com.vp.plugin.model.IAssociation;
 import com.vp.plugin.model.IAssociationEnd;
 import com.vp.plugin.model.IAttribute;
 import com.vp.plugin.model.IClass;
+import com.vp.plugin.model.IComponent;
 import com.vp.plugin.model.IConstraintElement;
 import com.vp.plugin.model.IControlFlow;
 import com.vp.plugin.model.IDBColumn;
@@ -31,6 +33,7 @@ import com.vp.plugin.model.IDecisionNode;
 import com.vp.plugin.model.IDependency;
 import com.vp.plugin.model.IDeployment;
 import com.vp.plugin.model.IExtend;
+import com.vp.plugin.model.IExtensionPoint;
 import com.vp.plugin.model.IFinalState2;
 import com.vp.plugin.model.IFlowFinalNode;
 import com.vp.plugin.model.IForkNode;
@@ -38,6 +41,7 @@ import com.vp.plugin.model.IGeneralization;
 import com.vp.plugin.model.IInclude;
 import com.vp.plugin.model.IInitialNode;
 import com.vp.plugin.model.IInitialPseudoState;
+import com.vp.plugin.model.IInterface;
 import com.vp.plugin.model.IJoinNode;
 import com.vp.plugin.model.IMergeNode;
 import com.vp.plugin.model.IModelElement;
@@ -47,12 +51,14 @@ import com.vp.plugin.model.IObjectFlow;
 import com.vp.plugin.model.IOperation;
 import com.vp.plugin.model.IPackage;
 import com.vp.plugin.model.IParameter;
+import com.vp.plugin.model.IPort;
 import com.vp.plugin.model.IProject;
 import com.vp.plugin.model.IRealization;
 import com.vp.plugin.model.IRelationshipEnd;
 import com.vp.plugin.model.IState2;
 import com.vp.plugin.model.ISystem;
 import com.vp.plugin.model.ITransition2;
+import com.vp.plugin.model.IUsage;
 import com.vp.plugin.model.IUseCase;
 import com.vp.plugin.model.factory.IModelElementFactory;
 
@@ -293,6 +299,8 @@ public final class NativeDiagramRenderer {
             hasContainerNesting = renderActivityDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
         } else if ("DeploymentDiagram".equalsIgnoreCase(dType)) {
             hasContainerNesting = renderDeploymentDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+        } else if ("ComponentDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = renderComponentDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
         }
 
         // Render universal Notes and Anchor links
@@ -325,6 +333,7 @@ public final class NativeDiagramRenderer {
         if ("StateDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_STATE_DIAGRAM;
         if ("ActivityDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_ACTIVITY_DIAGRAM;
         if ("DeploymentDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_DEPLOYMENT_DIAGRAM;
+        if ("ComponentDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_COMPONENT_DIAGRAM;
         return IDiagramTypeConstants.DIAGRAM_TYPE_CLASS_DIAGRAM;
     }
 
@@ -731,6 +740,9 @@ public final class NativeDiagramRenderer {
                 if (sysShape.getFillColor() != null) {
                     sysShape.getFillColor().setColor1(bg, true);
                 }
+                if (sysShape instanceof ISystemUIModel) {
+                    ((ISystemUIModel) sysShape).setCaptionAlignment(ISystemUIModel.INNER_TOP);
+                }
                 sysShape.setRequestResetCaption(true);
                 sysShape.setRequestResetCaptionSize(true);
             } catch (Throwable ignored) {}
@@ -813,8 +825,29 @@ public final class NativeDiagramRenderer {
                 // In VP OpenAPI: from = Base (extended) UseCase, to = Extension UseCase
                 ext.setFrom(tgtM);
                 ext.setTo(srcM);
+                String epName = SimpleJson.str(r, "extension_point", "").trim();
+                if (epName.isEmpty() && srcM.getName() != null && !srcM.getName().trim().isEmpty()) {
+                    epName = srcM.getName().trim();
+                }
+                if (!epName.isEmpty()) {
+                    try {
+                        IExtensionPoint ep = ext.getExtensionPoint();
+                        if (ep == null) {
+                            ep = factory.createExtensionPoint();
+                            tgtM.addChild(ep);
+                            ext.setExtensionPoint(ep);
+                        }
+                        ep.setName(epName);
+                    } catch (Throwable ignored) {}
+                }
                 IDiagramElement conn = dm.createConnector(diagram, ext, tgtS, srcS, null);
                 styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "<<extend>>", false);
+                // Ensure the base UseCase oval has enough height for its named extension point
+                try {
+                    if (tgtS.getHeight() < 86) {
+                        tgtS.setBounds(tgtS.getX(), tgtS.getY(), Math.max(tgtS.getWidth(), 250), 90);
+                    }
+                } catch (Throwable ignored) {}
             } else {
                 IAssociation assoc = factory.createAssociation();
                 assoc.setFrom(srcM);
@@ -1209,6 +1242,138 @@ public final class NativeDiagramRenderer {
     }
 
     // ---------------------------------------------------------
+    // 7. UML Component Diagram
+    // ---------------------------------------------------------
+    private static boolean renderComponentDiagram(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            Map<String, Object> spec,
+            Map<String, IModelElement> modelById,
+            Map<String, IShapeUIModel> shapeById,
+            int connStyle
+    ) {
+        IModelElementFactory factory = IModelElementFactory.instance();
+        List<Map<String, Object>> components = SimpleJson.listOfMaps(spec, "components");
+        List<Map<String, Object>> relations = SimpleJson.listOfMaps(spec, "relations");
+
+        boolean hasNesting = false;
+        Map<String, IModelElement> compModels = new LinkedHashMap<String, IModelElement>();
+
+        // Pass 1: create models
+        for (Map<String, Object> c : components) {
+            String id = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
+            String name = SimpleJson.str(c, "name", "Component");
+            String cType = SimpleJson.str(c, "component_type", "Component");
+            String stereo = SimpleJson.str(c, "stereotype", "");
+
+            IModelElement model;
+            if ("Interface".equalsIgnoreCase(cType)) {
+                IInterface iface = factory.createInterface();
+                iface.setName(name);
+                model = iface;
+            } else {
+                IComponent comp = factory.createComponent();
+                comp.setName(name);
+                if (!stereo.isEmpty()) {
+                    comp.addStereotype(stereo);
+                }
+                for (String portName : SimpleJson.listOfStrings(c, "ports")) {
+                    if (!portName.trim().isEmpty()) {
+                        IPort port = comp.createPort();
+                        port.setName(portName.trim());
+                    }
+                }
+                model = comp;
+            }
+            setDoc(model, SimpleJson.str(c, "description", ""));
+            compModels.put(id, model);
+            modelById.put(id, model);
+        }
+
+        // Pass 2: wire parent-child model hierarchy
+        for (Map<String, Object> c : components) {
+            String id = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
+            String parentId = SimpleJson.str(c, "parent_id", "");
+            if (!parentId.isEmpty() && compModels.containsKey(parentId) && compModels.containsKey(id)) {
+                compModels.get(parentId).addChild(compModels.get(id));
+                hasNesting = true;
+            }
+        }
+
+        // Pass 3: create shapes
+        for (Map<String, Object> c : components) {
+            String id = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, compModels.get(id));
+            applyHintBounds(shape, c, 80, 80, 200, 68);
+            boolean isParent = false;
+            for (Map<String, Object> other : components) {
+                if (id.equals(SimpleJson.str(other, "parent_id", ""))) {
+                    isParent = true;
+                    break;
+                }
+            }
+            if (!isParent) {
+                fitLeafShape(shape);
+            }
+            shapeById.put(id, shape);
+        }
+
+        // Pass 4: attach nested child shapes
+        for (Map<String, Object> c : components) {
+            String id = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
+            String parentId = SimpleJson.str(c, "parent_id", "");
+            if (!parentId.isEmpty() && shapeById.containsKey(parentId) && shapeById.containsKey(id)) {
+                shapeById.get(parentId).addChild(shapeById.get(id));
+            }
+        }
+
+        // Pass 5: relations
+        for (Map<String, Object> r : relations) {
+            String srcId = SimpleJson.str(r, "source_id", "");
+            String tgtId = SimpleJson.str(r, "target_id", "");
+            String rType = SimpleJson.str(r, "type", "Dependency");
+            String rName = SimpleJson.str(r, "name", "");
+
+            IModelElement srcM = modelById.get(srcId);
+            IModelElement tgtM = modelById.get(tgtId);
+            IShapeUIModel srcS = shapeById.get(srcId);
+            IShapeUIModel tgtS = shapeById.get(tgtId);
+            if (srcM == null || tgtM == null || srcS == null || tgtS == null) continue;
+
+            if ("Realization".equalsIgnoreCase(rType)) {
+                IRealization real = factory.createRealization();
+                real.setFrom(tgtM);
+                real.setTo(srcM);
+                IDiagramElement conn = dm.createConnector(diagram, real, tgtS, srcS, null);
+                styleConnector(conn, connStyle, rName, false);
+            } else if ("Usage".equalsIgnoreCase(rType)) {
+                IUsage usage = factory.createUsage();
+                usage.setFrom(srcM);
+                usage.setTo(tgtM);
+                if (!rName.isEmpty()) usage.setName(rName);
+                IDiagramElement conn = dm.createConnector(diagram, usage, srcS, tgtS, null);
+                styleConnector(conn, connStyle, rName.isEmpty() ? "<<use>>" : rName, false);
+            } else if ("Association".equalsIgnoreCase(rType)) {
+                IAssociation assoc = factory.createAssociation();
+                assoc.setFrom(srcM);
+                assoc.setTo(tgtM);
+                if (!rName.isEmpty()) assoc.setName(rName);
+                IDiagramElement conn = dm.createConnector(diagram, assoc, srcS, tgtS, null);
+                styleConnector(conn, connStyle, rName, false);
+            } else {
+                IDependency dep = factory.createDependency();
+                dep.setFrom(srcM);
+                dep.setTo(tgtM);
+                if (!rName.isEmpty()) dep.setName(rName);
+                IDiagramElement conn = dm.createConnector(diagram, dep, srcS, tgtS, null);
+                styleConnector(conn, connStyle, rName, false);
+            }
+        }
+
+        return hasNesting;
+    }
+
+    // ---------------------------------------------------------
     // Universal Notes & Anchors
     // ---------------------------------------------------------
     private static void renderNotes(
@@ -1405,6 +1570,8 @@ public final class NativeDiagramRenderer {
                     runHierarchicalLayout(dm, diagram, true);
                 } else if ("ActivityDiagram".equalsIgnoreCase(diagramType) && !hasContainerNesting) {
                     runHierarchicalLayout(dm, diagram, false);
+                } else if ("ComponentDiagram".equalsIgnoreCase(diagramType) && !hasContainerNesting) {
+                    runHierarchicalLayout(dm, diagram, true);
                 }
                 // UseCase (with System Boundary), Swimlane Activity, Nested Package Class, and Deployment
                 // preserve their structured tier/container coordinates and receive native edge + label routing below.

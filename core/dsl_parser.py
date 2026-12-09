@@ -222,7 +222,7 @@ def parse_named_item(item: Any) -> dict[str, Any]:
 
 
 def parse_uc_relation(item: Any) -> dict[str, Any]:
-    """Parse dict or shorthand like 'Customer -- PlaceOrder' / 'PlaceOrder ..> Login <<include>>'."""
+    """Parse dict or shorthand like 'Customer -- PlaceOrder' / 'PlaceOrder ..> Login <<include>>' / 'Filter ..> List <<extend: Применение фильтров>>'."""
     if isinstance(item, dict):
         return item
     raw = str(item).strip()
@@ -230,16 +230,27 @@ def parse_uc_relation(item: Any) -> dict[str, Any]:
         return {}
 
     rel_type = "Association"
-    if re.search(r"(<<|«)\s*include\s*(>>|»)|\binclude\b", raw, flags=re.IGNORECASE):
-        rel_type = "Include"
-        raw = re.sub(r"(<<|«)\s*include\s*(>>|»)", "", raw, flags=re.IGNORECASE).strip()
-    elif re.search(r"(<<|«)\s*extend\s*(>>|»)|\bextend\b", raw, flags=re.IGNORECASE):
+    ext_point = ""
+
+    ext_m = re.search(r"(?:<<|«)\s*extend(?:\s*:\s*([^>»]+))?\s*(?:>>|»)", raw, flags=re.IGNORECASE)
+    if ext_m:
         rel_type = "Extend"
-        raw = re.sub(r"(<<|«)\s*extend\s*(>>|»)", "", raw, flags=re.IGNORECASE).strip()
+        ext_point = (ext_m.group(1) or "").strip()
+        raw = (raw[: ext_m.start()] + raw[ext_m.end() :]).strip()
+    elif re.search(r"(?:<<|«)\s*include\s*(?:>>|»)|\binclude\b", raw, flags=re.IGNORECASE):
+        rel_type = "Include"
+        raw = re.sub(r"(?:<<|«)\s*include\s*(?:>>|»)", "", raw, flags=re.IGNORECASE).strip()
+    elif re.search(r"\bextend\b", raw, flags=re.IGNORECASE):
+        rel_type = "Extend"
 
     m = re.match(r"^(.+?)\s*(?:\.\.>|--|->)\s*(.+)$", raw)
     if m:
-        return {"source": m.group(1).strip(), "target": m.group(2).strip(), "type": rel_type}
+        return {
+            "source": m.group(1).strip(),
+            "target": m.group(2).strip(),
+            "type": rel_type,
+            "extension_point": ext_point,
+        }
     return {}
 
 
@@ -411,4 +422,74 @@ def parse_comm_path(item: Any) -> dict[str, Any]:
     m = re.match(r"^(.+?)\s*(?:<-->|<->|-->|--|->)\s*(.+)$", raw)
     if m:
         return {"source": m.group(1).strip(), "target": m.group(2).strip(), "protocol": proto}
+    return {}
+
+
+# ---------------------------------------------------------
+# 7. Component Diagram Shorthands
+# ---------------------------------------------------------
+
+def parse_component_node(item: Any) -> dict[str, Any]:
+    """Parse dict or shorthand like 'REST API [interface]' / 'AuthService [service] @Backend (ports: HTTP, JWT)'."""
+    if isinstance(item, dict):
+        return item
+    raw = str(item).strip()
+    if not raw:
+        return {}
+
+    ports: list[str] = []
+    ports_m = re.search(r"\(ports?\s*:\s*([^)]+)\)\s*$", raw, flags=re.IGNORECASE)
+    if ports_m:
+        ports = [p.strip() for p in ports_m.group(1).split(",") if p.strip()]
+        raw = raw[: ports_m.start()].strip()
+
+    parent = None
+    pm = re.search(r"@([^@\[]+)$", raw)
+    if pm:
+        parent = pm.group(1).strip()
+        raw = raw[: pm.start()].strip()
+
+    comp_type = "Component"
+    stereotype = ""
+    tm = re.search(r"\[([^\]]+)\]", raw)
+    if tm:
+        tag = tm.group(1).strip()
+        if tag.lower() == "interface":
+            comp_type = "Interface"
+        elif tag.lower() != "component":
+            stereotype = tag
+        raw = (raw[: tm.start()] + raw[tm.end() :]).strip()
+
+    return {
+        "name": raw,
+        "component_type": comp_type,
+        "stereotype": stereotype,
+        "parent": parent,
+        "ports": ports,
+    }
+
+
+def parse_component_relation(item: Any) -> dict[str, Any]:
+    """Parse dict or shorthand like 'Backend ..|> REST API' / 'Frontend ..> REST API <<use>>' / 'A ..> B : HTTPS'."""
+    if isinstance(item, dict):
+        return item
+    raw = str(item).strip()
+    if not raw:
+        return {}
+
+    label = ""
+    if ":" in raw:
+        raw, label = raw.rsplit(":", 1)
+        raw = raw.strip()
+        label = label.strip()
+
+    force_usage = False
+    if re.search(r"(?:<<|«)\s*use\s*(?:>>|»)", raw, flags=re.IGNORECASE):
+        force_usage = True
+        raw = re.sub(r"(?:<<|«)\s*use\s*(?:>>|»)", "", raw, flags=re.IGNORECASE).strip()
+
+    for op_re, rtype in ((r"\.\.\|>", "Realization"), (r"\.\.>", "Usage" if force_usage else "Dependency"), (r"-->|--", "Association")):
+        m = re.match(rf"^(.+?)\s*{op_re}\s*(.+)$", raw)
+        if m:
+            return {"source": m.group(1).strip(), "target": m.group(2).strip(), "type": rtype, "name": label}
     return {}
