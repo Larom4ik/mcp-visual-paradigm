@@ -189,6 +189,8 @@ public class MCPSyncServer {
 
             if ("/health".equals(path) || "/status".equals(path)) {
                 handleHealth(out);
+            } else if ("/sync_ui".equals(path)) {
+                handleSyncUi(out);
             } else if ("/project".equals(path)) {
                 handleProject(out, query);
             } else if ("/render".equals(path)) {
@@ -253,6 +255,17 @@ public class MCPSyncServer {
         res.put("project", projectName);
         res.put("diagram_count", diagramCount);
         sendJson(out, 200, "OK", res);
+    }
+
+    private void handleSyncUi(OutputStream out) throws IOException {
+        final Map<String, Object>[] holder = createMapHolder();
+        runOnEdtAndWait(new Runnable() {
+            @Override
+            public void run() {
+                holder[0] = MCPPlugin.syncButtonStatesOnEdt();
+            }
+        }, holder);
+        sendJson(out, 200, "OK", holder[0]);
     }
 
     private void handleProject(OutputStream out, String query) throws IOException {

@@ -49,15 +49,16 @@ Orthogonal Edge Router & Label Layout
 
 ---
 
-## Supported Diagrams (7 Types)
+## Supported Diagrams (8 Types)
 
-1. **UML Class Diagram** — nested packages, classes, abstract classes, interfaces, attributes, methods, `Composition`, `Aggregation`, `Generalization`, `Realization`, `Dependency`, `Association`, notes.
+1. **UML Class Diagram** — nested packages, classes, abstract classes, interfaces, attributes, methods, `Composition`, `Aggregation`, `Generalization`, `Realization`, `Dependency`, `Usage` (`«use»`), `Association`, wrapped notes.
 2. **ER Diagram (Physical Database Schema)** — `DBTable`, `DBColumn`, PostgreSQL & ANSI SQL types (`uuid`, `int4`, `int8`, `varchar`, `text`, `numeric`, `timestamp with time zone`, `bool`, `bytea`, etc.), strict single-PK validation, identifying & non-identifying foreign keys (`1:1`, `1:N`, `N:1`, `M:N`).
-3. **UML Use Case Diagram** — primary/secondary actors, system boundary containment, `Association`, `«Include»`, `«Extend»` with named extension points.
-4. **UML State Machine Diagram** — `Initial`, `State` (with `entry`, `do`, `exit`), `Final`, guarded transitions, branch-aware layered layout.
+3. **UML Use Case Diagram** — primary/secondary actors, system boundary containment, `Association`, `«Include»`, `«Extend»` with named extension points, `Generalization`.
+4. **UML State Machine Diagram** — `Initial`, `State` (with `entry`, `do`, `exit` and nested composite states), `Final`, guarded transitions, branch-aware layered layout.
 5. **UML Activity Diagram** — flow-aligned swimlanes (`ActivityPartition`), `Initial`, `Action`, `Decision`, `Merge`, `Fork`, `Join`, `Final`, `FlowFinal`, guarded `ControlFlow` & `ObjectFlow`.
-6. **UML Deployment Diagram** — tiered infrastructure (`Node`, `Device`, nested `ExecutionEnvironment`), deployed `Artifact`s, protocol-labeled `CommunicationPath`s, `«deploy»` links.
-7. **UML Component Diagram** — nested components, stereotypes, ports, provided/required interfaces (`Realization`, `Usage`), `Dependency`, `Association`.
+6. **UML Deployment Diagram** — equal-height tiered infrastructure (`Node`, `Device`, nested `ExecutionEnvironment`), deployed `Artifact`s, protocol-labeled `CommunicationPath`s, `«deploy»` links.
+7. **UML Component Diagram** — nested packages & components, stereotypes, ports, provided/required interfaces (`Realization`, `Usage`), `Dependency`, `Association`.
+8. **UML Sequence Diagram** — Actor & Object lifelines, numbered sync calls, dashed returns, self-messages, and `alt` / `opt` / `loop` / `par` Combined Fragments with guarded operands.
 
 ---
 

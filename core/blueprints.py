@@ -393,6 +393,36 @@ def get_component_diagram_blueprint() -> Dict[str, Any]:
     }
 
 
+def get_sequence_diagram_blueprint() -> Dict[str, Any]:
+    """Return a canonical UML Sequence Diagram blueprint (JWT Authentication with alt fragment)."""
+    return {
+        "project_name": "AuthSequence",
+        "diagram_name": "Управление доступом (Авторизация)",
+        "lifelines": ["Бухгалтер [actor]", "LoginPage", "AuthController", "AccountingDbContext"],
+        "messages": [
+            "Бухгалтер -> LoginPage : Ввод(login, password)",
+            "LoginPage -> AuthController : Login(login, password)",
+            "AuthController -> AccountingDbContext : FirstOrDefault(User)",
+            "AccountingDbContext --> AuthController : User",
+        ],
+        "fragments": [
+            {
+                "operator": "alt",
+                "operands": [
+                    {
+                        "guard": "[user != null]",
+                        "messages": ["AuthController --> LoginPage : ResponseModel<AuthResultDTO> (JWT)"],
+                    },
+                    {
+                        "guard": "[user == null]",
+                        "messages": ["AuthController --> LoginPage : Ошибка 'Неверный логин'"],
+                    },
+                ],
+            }
+        ],
+    }
+
+
 def get_architecture_blueprint(diagram_type: str, domain: str = "enterprise") -> Dict[str, Any]:
     """Retrieve the canonical golden specification blueprint for the requested diagram type."""
     norm = (diagram_type or "class").strip().lower().replace("_", "").replace(" ", "").replace("-", "")
@@ -404,6 +434,8 @@ def get_architecture_blueprint(diagram_type: str, domain: str = "enterprise") ->
         bp = get_deployment_diagram_blueprint()
     elif "comp" in norm:
         bp = get_component_diagram_blueprint()
+    elif "seq" in norm or "inter" in norm:
+        bp = get_sequence_diagram_blueprint()
     elif "usecase" in norm or "uc" in norm:
         bp = get_use_case_diagram_blueprint()
     elif "erd" in norm or "entity" in norm or "database" in norm:

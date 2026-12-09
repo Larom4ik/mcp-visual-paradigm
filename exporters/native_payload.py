@@ -39,6 +39,24 @@ def _bounds_dict(p: Optional[NodePlacement]) -> dict[str, int]:
     return {"x": int(p.x), "y": int(p.y), "w": int(p.width), "h": int(p.height)}
 
 
+def _wrap_note_text(text: str, width: int = 34) -> str:
+    """Wrap long single-line note text so sticky notes render as compact boxes instead of wide strips."""
+    if "\n" in text or len(text) <= width:
+        return text
+    words = text.split()
+    lines: list[str] = []
+    curr = ""
+    for w in words:
+        if curr and len(curr) + 1 + len(w) > width:
+            lines.append(curr)
+            curr = w
+        else:
+            curr = f"{curr} {w}".strip()
+    if curr:
+        lines.append(curr)
+    return "\n".join(lines)
+
+
 def _collect_notes(
     state: ProjectState,
     target_ids: set[str],
@@ -59,16 +77,18 @@ def _collect_notes(
 
     for note in relevant:
         tgt_p = placements.get(note.target_id) if note.target_id else None
-        nh = max(60, min(150, 28 + (len(note.text) // 28) * 16))
+        wrapped = _wrap_note_text(note.text)
+        line_count = wrapped.count("\n") + 1
+        nh = max(64, min(180, 28 + line_count * 18))
         ny = max(curr_y, tgt_p.y) if tgt_p else curr_y
         curr_y = ny + nh + 24
         notes_out.append({
             "id": note.id,
-            "text": note.text,
+            "text": wrapped,
             "target_id": note.target_id or "",
             "x": note_x,
             "y": ny,
-            "w": 220,
+            "w": 240,
             "h": nh,
         })
     return notes_out
@@ -287,6 +307,7 @@ def build_native_render_payload(
                 "id": sid,
                 "name": st.name,
                 "type": st.type,
+                "parent_id": st.parent_state_id or "",
                 "entry": st.entry_action,
                 "do": st.do_activity,
                 "exit": st.exit_action,
@@ -455,6 +476,48 @@ def build_native_render_payload(
             "components": comps_out,
             "relations": rels_out,
             "notes": _collect_notes(state, set(state.components.keys()), placements),
+        })
+
+    # 8. Sequence Diagram
+    if state.seq_lifelines and (wanted is None or "sequencediagram" in wanted or "sequence" in wanted):
+        lifelines_out = [
+            {
+                "id": lid,
+                "name": lf.name,
+                "type": lf.lifeline_type,
+                "description": lf.description,
+            }
+            for lid, lf in state.seq_lifelines.items()
+        ]
+        frags_out = [
+            {
+                "id": fid,
+                "operator": frag.operator,
+                "operands": [{"guard": op.guard} for op in frag.operands],
+            }
+            for fid, frag in state.seq_fragments.items()
+        ]
+        msgs_out = [
+            {
+                "id": m.id,
+                "source_id": m.source_id,
+                "target_id": m.target_id,
+                "name": m.name,
+                "kind": m.kind,
+                "fragment_id": m.fragment_id or "",
+                "operand_index": m.operand_index,
+            }
+            for m in state.seq_messages
+        ]
+        diagrams.append({
+            "type": "SequenceDiagram",
+            "name": state.diagram_names.get("SequenceDiagram", "Sequence Diagram"),
+            "layout": layout,
+            "connector_style": "oblique",
+            "replace": replace,
+            "lifelines": lifelines_out,
+            "fragments": frags_out,
+            "messages": msgs_out,
         })
 
     return {

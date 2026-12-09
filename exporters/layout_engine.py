@@ -483,7 +483,7 @@ class UseCaseTierLayout:
             if rel.type == "Include":
                 sub_uc_ids.add(rel.target_id)
                 sub_to_core_map.setdefault(rel.target_id, []).append(rel.source_id)
-            elif rel.type == "Extend":
+            elif rel.type in ("Extend", "Generalization"):
                 sub_uc_ids.add(rel.source_id)
                 sub_to_core_map.setdefault(rel.source_id, []).append(rel.target_id)
 
@@ -1084,16 +1084,20 @@ class DeploymentTopologyLayout:
             else:
                 root_nodes.append(node)
 
-        # Categorize root nodes into 4 architectural tiers
+        # Categorize root nodes into 4 architectural tiers (name semantics first, Device fallback last)
         tiers: dict[int, list[DeployNode]] = {0: [], 1: [], 2: [], 3: []}
         for node in root_nodes:
             name_lower = node.name.lower()
-            if node.node_type == "Device" or any(k in name_lower for k in ("client", "browser", "mobile", "frontend", "desktop", "user pc", "workstation")):
-                tiers[0].append(node)
+            if any(k in name_lower for k in ("db", "database", "postgres", "sql", "mysql", "redis", "mongo", "storage", "s3", "kafka", "rabbit", "cache")):
+                tiers[3].append(node)
             elif any(k in name_lower for k in ("gateway", "proxy", "nginx", "balancer", "ingress", "edge", "router", "cdn")):
                 tiers[1].append(node)
-            elif any(k in name_lower for k in ("db", "database", "postgres", "sql", "mysql", "redis", "mongo", "storage", "s3", "kafka", "rabbit", "cache")):
-                tiers[3].append(node)
+            elif any(k in name_lower for k in ("client", "browser", "mobile", "frontend", "desktop", "user pc", "workstation")):
+                tiers[0].append(node)
+            elif any(k in name_lower for k in ("server", "app", "api", "backend", "service", "worker", "cluster")):
+                tiers[2].append(node)
+            elif node.node_type == "Device":
+                tiers[0].append(node)
             else:
                 tiers[2].append(node)
 
@@ -1115,6 +1119,15 @@ class DeploymentTopologyLayout:
                 max_tier_w = max(max_tier_w, nw)
 
             curr_x += max_tier_w + self.tier_gap_x
+
+        # Equalize height of top-level tier nodes across horizontal deployment tiers
+        if len(active_tiers) >= 2:
+            root_ids_in_tiers = [n.id for t in active_tiers for n in tiers[t] if len(tiers[t]) == 1]
+            if len(root_ids_in_tiers) == len(active_tiers):
+                max_h = max(placements[nid].height for nid in root_ids_in_tiers if nid in placements)
+                for nid in root_ids_in_tiers:
+                    if nid in placements:
+                        placements[nid].height = max_h
 
         return placements
 

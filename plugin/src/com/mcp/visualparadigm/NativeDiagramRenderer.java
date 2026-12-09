@@ -6,10 +6,12 @@ import com.vp.plugin.diagram.IConnectorUIModel;
 import com.vp.plugin.diagram.IDiagramElement;
 import com.vp.plugin.diagram.IDiagramTypeConstants;
 import com.vp.plugin.diagram.IDiagramUIModel;
+import com.vp.plugin.diagram.IInteractionDiagramUIModel;
 import com.vp.plugin.diagram.IShapeUIModel;
 import com.vp.plugin.diagram.LayoutOption;
 import com.vp.plugin.diagram.connector.IAssociationUIModel;
 import com.vp.plugin.diagram.shape.ISystemUIModel;
+import com.vp.plugin.model.IActivation;
 import com.vp.plugin.model.IActivity;
 import com.vp.plugin.model.IActivityAction;
 import com.vp.plugin.model.IActivityFinalNode;
@@ -22,6 +24,7 @@ import com.vp.plugin.model.IAssociation;
 import com.vp.plugin.model.IAssociationEnd;
 import com.vp.plugin.model.IAttribute;
 import com.vp.plugin.model.IClass;
+import com.vp.plugin.model.ICombinedFragment;
 import com.vp.plugin.model.IComponent;
 import com.vp.plugin.model.IConstraintElement;
 import com.vp.plugin.model.IControlFlow;
@@ -41,9 +44,14 @@ import com.vp.plugin.model.IGeneralization;
 import com.vp.plugin.model.IInclude;
 import com.vp.plugin.model.IInitialNode;
 import com.vp.plugin.model.IInitialPseudoState;
+import com.vp.plugin.model.IInteractionActor;
+import com.vp.plugin.model.IInteractionConstraint;
+import com.vp.plugin.model.IInteractionLifeLine;
+import com.vp.plugin.model.IInteractionOperand;
 import com.vp.plugin.model.IInterface;
 import com.vp.plugin.model.IJoinNode;
 import com.vp.plugin.model.IMergeNode;
+import com.vp.plugin.model.IMessage;
 import com.vp.plugin.model.IModelElement;
 import com.vp.plugin.model.INOTE;
 import com.vp.plugin.model.INode;
@@ -294,13 +302,16 @@ public final class NativeDiagramRenderer {
         } else if ("UseCaseDiagram".equalsIgnoreCase(dType)) {
             hasContainerNesting = renderUseCaseDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
         } else if ("StateDiagram".equalsIgnoreCase(dType)) {
-            renderStateDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+            hasContainerNesting = renderStateDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
         } else if ("ActivityDiagram".equalsIgnoreCase(dType)) {
             hasContainerNesting = renderActivityDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
         } else if ("DeploymentDiagram".equalsIgnoreCase(dType)) {
             hasContainerNesting = renderDeploymentDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
         } else if ("ComponentDiagram".equalsIgnoreCase(dType)) {
             hasContainerNesting = renderComponentDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle);
+        } else if ("SequenceDiagram".equalsIgnoreCase(dType)) {
+            renderSequenceDiagram(dm, diagram, spec);
+            hasContainerNesting = true; // Sequence diagrams manage their own vertical timeline layout
         }
 
         // Render universal Notes and Anchor links
@@ -334,6 +345,7 @@ public final class NativeDiagramRenderer {
         if ("ActivityDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_ACTIVITY_DIAGRAM;
         if ("DeploymentDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_DEPLOYMENT_DIAGRAM;
         if ("ComponentDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_COMPONENT_DIAGRAM;
+        if ("SequenceDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_INTERACTION_DIAGRAM;
         return IDiagramTypeConstants.DIAGRAM_TYPE_CLASS_DIAGRAM;
     }
 
@@ -501,6 +513,15 @@ public final class NativeDiagramRenderer {
                 relModel = real;
                 IDiagramElement conn = dm.createConnector(diagram, relModel, tgtS, srcS, null);
                 styleConnector(conn, connStyle, "", false);
+                continue;
+            } else if ("Usage".equalsIgnoreCase(rType)) {
+                IUsage usage = factory.createUsage();
+                usage.setFrom(srcM);
+                usage.setTo(tgtM);
+                if (!rName.isEmpty()) usage.setName(rName);
+                relModel = usage;
+                IDiagramElement conn = dm.createConnector(diagram, relModel, srcS, tgtS, null);
+                styleConnector(conn, connStyle, rName.isEmpty() ? "<<use>>" : rName, false);
                 continue;
             } else if ("Dependency".equalsIgnoreCase(rType)) {
                 IDependency dep = factory.createDependency();
@@ -848,6 +869,12 @@ public final class NativeDiagramRenderer {
                         tgtS.setBounds(tgtS.getX(), tgtS.getY(), Math.max(tgtS.getWidth(), 250), 90);
                     }
                 } catch (Throwable ignored) {}
+            } else if ("Generalization".equalsIgnoreCase(rType)) {
+                IGeneralization gen = factory.createGeneralization();
+                gen.setFrom(tgtM);
+                gen.setTo(srcM);
+                IDiagramElement conn = dm.createConnector(diagram, gen, tgtS, srcS, null);
+                styleConnector(conn, IConnectorUIModel.CS_OBLIQUE, "", false);
             } else {
                 IAssociation assoc = factory.createAssociation();
                 assoc.setFrom(srcM);
@@ -861,9 +888,9 @@ public final class NativeDiagramRenderer {
     }
 
     // ---------------------------------------------------------
-    // 4. State Machine Diagram
+    // 4. State Machine Diagram (supports nested Composite States)
     // ---------------------------------------------------------
-    private static void renderStateDiagram(
+    private static boolean renderStateDiagram(
             DiagramManager dm,
             IDiagramUIModel diagram,
             Map<String, Object> spec,
@@ -874,14 +901,15 @@ public final class NativeDiagramRenderer {
         IModelElementFactory factory = IModelElementFactory.instance();
         List<Map<String, Object>> states = SimpleJson.listOfMaps(spec, "states");
         List<Map<String, Object>> transitions = SimpleJson.listOfMaps(spec, "transitions");
+        boolean hasComposite = false;
 
+        // Pass 1: create state models
         for (Map<String, Object> s : states) {
             String id = SimpleJson.str(s, "id", SimpleJson.str(s, "name", ""));
             String name = SimpleJson.str(s, "name", "State");
             String stType = SimpleJson.str(s, "type", "State");
 
             IModelElement model;
-            boolean isLeafText = false;
             if ("Initial".equalsIgnoreCase(stType)) {
                 IInitialPseudoState init = factory.createInitialPseudoState();
                 init.setName(name);
@@ -912,17 +940,51 @@ public final class NativeDiagramRenderer {
                     st.setExit(a);
                 }
                 model = st;
-                isLeafText = true;
             }
             setDoc(model, SimpleJson.str(s, "description", ""));
             modelById.put(id, model);
+        }
 
-            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, model);
-            applyHintBounds(shape, s, 80, 140, isLeafText ? 160 : 24, isLeafText ? 65 : 24);
-            if (isLeafText) {
+        // Pass 2: wire nested composite state models
+        for (Map<String, Object> s : states) {
+            String id = SimpleJson.str(s, "id", SimpleJson.str(s, "name", ""));
+            String parentId = SimpleJson.str(s, "parent_id", "");
+            if (!parentId.isEmpty() && modelById.containsKey(parentId) && modelById.containsKey(id)) {
+                modelById.get(parentId).addChild(modelById.get(id));
+                hasComposite = true;
+            }
+        }
+
+        // Pass 3: create shapes
+        for (Map<String, Object> s : states) {
+            String id = SimpleJson.str(s, "id", SimpleJson.str(s, "name", ""));
+            String stType = SimpleJson.str(s, "type", "State");
+            boolean isLeafText = !"Initial".equalsIgnoreCase(stType) && !"Final".equalsIgnoreCase(stType);
+            boolean isParent = false;
+            for (Map<String, Object> other : states) {
+                if (id.equals(SimpleJson.str(other, "parent_id", ""))) {
+                    isParent = true;
+                    break;
+                }
+            }
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, modelById.get(id));
+            applyHintBounds(shape, s, 80, 140, isParent ? 360 : (isLeafText ? 160 : 24), isParent ? 260 : (isLeafText ? 65 : 24));
+            if (isLeafText && !isParent) {
                 fitLeafShape(shape);
             }
             shapeById.put(id, shape);
+        }
+
+        // Pass 4: attach nested child shapes inside parent composite state
+        if (hasComposite) {
+            for (Map<String, Object> s : states) {
+                String id = SimpleJson.str(s, "id", SimpleJson.str(s, "name", ""));
+                String parentId = SimpleJson.str(s, "parent_id", "");
+                if (!parentId.isEmpty() && shapeById.containsKey(parentId) && shapeById.containsKey(id)) {
+                    shapeById.get(parentId).addChild(shapeById.get(id));
+                }
+            }
+            refitContainers(states, states, shapeById, "parent_id", 40, 35, 30);
         }
 
         for (Map<String, Object> tr : transitions) {
@@ -958,6 +1020,7 @@ public final class NativeDiagramRenderer {
             IDiagramElement conn = dm.createConnector(diagram, t, srcS, tgtS, null);
             styleConnector(conn, connStyle, label, false);
         }
+        return hasComposite;
     }
 
     // ---------------------------------------------------------
@@ -1271,6 +1334,10 @@ public final class NativeDiagramRenderer {
                 IInterface iface = factory.createInterface();
                 iface.setName(name);
                 model = iface;
+            } else if ("Package".equalsIgnoreCase(cType)) {
+                IPackage pkg = factory.createPackage();
+                pkg.setName(name);
+                model = pkg;
             } else {
                 IComponent comp = factory.createComponent();
                 comp.setName(name);
@@ -1371,6 +1438,175 @@ public final class NativeDiagramRenderer {
         }
 
         return hasNesting;
+    }
+
+    // ---------------------------------------------------------
+    // 8. UML Sequence Diagram
+    // ---------------------------------------------------------
+    private static void renderSequenceDiagram(
+            DiagramManager dm,
+            IDiagramUIModel diagram,
+            Map<String, Object> spec
+    ) {
+        IModelElementFactory factory = IModelElementFactory.instance();
+        if (diagram instanceof IInteractionDiagramUIModel) {
+            IInteractionDiagramUIModel seqDiag = (IInteractionDiagramUIModel) diagram;
+            try {
+                seqDiag.setAutoExtendActivations(true);
+                seqDiag.setShowSequenceNumbers(true);
+                seqDiag.setShowActivations(true);
+            } catch (Throwable ignored) {}
+        }
+
+        List<Map<String, Object>> lifelines = SimpleJson.listOfMaps(spec, "lifelines");
+        List<Map<String, Object>> fragments = SimpleJson.listOfMaps(spec, "fragments");
+        List<Map<String, Object>> messages = SimpleJson.listOfMaps(spec, "messages");
+
+        Map<String, IModelElement> lfModelById = new LinkedHashMap<String, IModelElement>();
+        Map<String, IShapeUIModel> lfShapeById = new LinkedHashMap<String, IShapeUIModel>();
+        Map<String, Integer> lfCenterX = new LinkedHashMap<String, Integer>();
+
+        int totalHeight = Math.max(420, 160 + messages.size() * 64 + fragments.size() * 70);
+        int currX = 90;
+        int colSpacing = 230;
+
+        for (Map<String, Object> lf : lifelines) {
+            String id = SimpleJson.str(lf, "id", SimpleJson.str(lf, "name", ""));
+            String name = SimpleJson.str(lf, "name", "Participant");
+            String lfType = SimpleJson.str(lf, "type", "Lifeline");
+
+            IModelElement model;
+            int w;
+            if ("Actor".equalsIgnoreCase(lfType)) {
+                IInteractionActor act = factory.createInteractionActor();
+                act.setName(name);
+                model = act;
+                w = 60;
+            } else {
+                IInteractionLifeLine line = factory.createInteractionLifeLine();
+                line.setName(name);
+                model = line;
+                w = Math.max(130, name.length() * 9 + 34);
+            }
+            setDoc(model, SimpleJson.str(lf, "description", ""));
+            lfModelById.put(id, model);
+
+            IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, model);
+            shape.setBounds(currX, 50, w, totalHeight);
+            lfShapeById.put(id, shape);
+            lfCenterX.put(id, Integer.valueOf(currX + w / 2));
+            currX += Math.max(colSpacing, w + 90);
+        }
+
+        // Create Combined Fragments & Operands
+        Map<String, ICombinedFragment> fragById = new LinkedHashMap<String, ICombinedFragment>();
+        Map<String, List<IInteractionOperand>> operandsByFragId = new LinkedHashMap<String, List<IInteractionOperand>>();
+        Map<String, Integer> fragMinY = new LinkedHashMap<String, Integer>();
+        Map<String, Integer> fragMaxY = new LinkedHashMap<String, Integer>();
+        Map<String, Integer> fragMinX = new LinkedHashMap<String, Integer>();
+        Map<String, Integer> fragMaxX = new LinkedHashMap<String, Integer>();
+
+        for (Map<String, Object> f : fragments) {
+            String fid = SimpleJson.str(f, "id", "");
+            String op = SimpleJson.str(f, "operator", "alt");
+            ICombinedFragment cf = factory.createCombinedFragment();
+            cf.setInteractionOperator(op);
+
+            List<IInteractionOperand> ops = new ArrayList<IInteractionOperand>();
+            for (Map<String, Object> o : SimpleJson.listOfMaps(f, "operands")) {
+                IInteractionOperand operand = cf.createInteractionOperand();
+                String guard = SimpleJson.str(o, "guard", "");
+                if (!guard.isEmpty()) {
+                    try {
+                        IInteractionConstraint ic = factory.createInteractionConstraint();
+                        ic.setConstraint(guard.replace("[", "").replace("]", "").trim());
+                        operand.setGuard(ic);
+                    } catch (Throwable ignored) {}
+                }
+                ops.add(operand);
+            }
+            fragById.put(fid, cf);
+            operandsByFragId.put(fid, ops);
+        }
+
+        // Create Messages sequentially down the timeline
+        int msgY = 140;
+        String lastFragId = "";
+        int lastOperandIdx = -1;
+
+        for (Map<String, Object> m : messages) {
+            String srcId = SimpleJson.str(m, "source_id", "");
+            String tgtId = SimpleJson.str(m, "target_id", "");
+            String label = SimpleJson.str(m, "name", "");
+            String kind = SimpleJson.str(m, "kind", "Call");
+            String fragId = SimpleJson.str(m, "fragment_id", "");
+            int opIdx = SimpleJson.num(m, "operand_index", 0);
+
+            IModelElement srcM = lfModelById.get(srcId);
+            IModelElement tgtM = lfModelById.get(tgtId);
+            IShapeUIModel srcS = lfShapeById.get(srcId);
+            IShapeUIModel tgtS = lfShapeById.get(tgtId);
+            if (srcM == null || tgtM == null || srcS == null || tgtS == null) continue;
+
+            if (!fragId.isEmpty() && (!fragId.equals(lastFragId) || opIdx != lastOperandIdx)) {
+                msgY += 32; // extra room for fragment header or operand guard line
+            }
+            lastFragId = fragId;
+            lastOperandIdx = opIdx;
+
+            IMessage msg = factory.createMessage();
+            msg.setName(label);
+            msg.setFrom(srcM);
+            msg.setTo(tgtM);
+
+            if ("Return".equalsIgnoreCase(kind)) {
+                try { msg.setActionType(factory.createActionTypeReturn()); } catch (Throwable ignored) {}
+            } else if ("Create".equalsIgnoreCase(kind)) {
+                try { msg.setActionType(factory.createActionTypeCreate()); } catch (Throwable ignored) {}
+            } else if ("Self".equalsIgnoreCase(kind) || srcId.equals(tgtId)) {
+                try { msg.setType(IMessage.TYPE_SELF_MESSAGE); } catch (Throwable ignored) {}
+            } else {
+                try { msg.setActionType(factory.createActionTypeCall()); } catch (Throwable ignored) {}
+            }
+
+            if (!fragId.isEmpty() && operandsByFragId.containsKey(fragId)) {
+                List<IInteractionOperand> ops = operandsByFragId.get(fragId);
+                if (opIdx >= 0 && opIdx < ops.size()) {
+                    try { ops.get(opIdx).addMessage(msg); } catch (Throwable ignored) {}
+                }
+                int sx = lfCenterX.get(srcId).intValue();
+                int tx = lfCenterX.get(tgtId).intValue();
+                int loX = Math.min(sx, tx) - 40;
+                int hiX = Math.max(sx, tx) + 40;
+                fragMinX.put(fragId, Integer.valueOf(fragMinX.containsKey(fragId) ? Math.min(fragMinX.get(fragId).intValue(), loX) : loX));
+                fragMaxX.put(fragId, Integer.valueOf(fragMaxX.containsKey(fragId) ? Math.max(fragMaxX.get(fragId).intValue(), hiX) : hiX));
+                fragMinY.put(fragId, Integer.valueOf(fragMinY.containsKey(fragId) ? Math.min(fragMinY.get(fragId).intValue(), msgY - 40) : (msgY - 40)));
+                fragMaxY.put(fragId, Integer.valueOf(fragMaxY.containsKey(fragId) ? Math.max(fragMaxY.get(fragId).intValue(), msgY + 35) : (msgY + 35)));
+            }
+
+            int sx = lfCenterX.get(srcId).intValue();
+            int tx = lfCenterX.get(tgtId).intValue();
+            Point[] pts;
+            if (srcId.equals(tgtId)) {
+                pts = new Point[]{new Point(sx, msgY), new Point(sx + 48, msgY), new Point(sx + 48, msgY + 26), new Point(sx, msgY + 26)};
+                msgY += 30;
+            } else {
+                pts = new Point[]{new Point(sx, msgY), new Point(tx, msgY)};
+            }
+            dm.createConnector(diagram, msg, srcS, tgtS, pts);
+            msgY += 56;
+        }
+
+        // Place Combined Fragment frames enclosing their messages
+        for (Map.Entry<String, ICombinedFragment> entry : fragById.entrySet()) {
+            String fid = entry.getKey();
+            IShapeUIModel cfShape = (IShapeUIModel) dm.createDiagramElement(diagram, entry.getValue());
+            int fx = fragMinX.containsKey(fid) ? Math.max(30, fragMinX.get(fid).intValue()) : 80;
+            int fy = fragMinY.containsKey(fid) ? fragMinY.get(fid).intValue() : 200;
+            int fw = fragMaxX.containsKey(fid) ? Math.max(260, fragMaxX.get(fid).intValue() - fx) : 420;
+            int fh = fragMaxY.containsKey(fid) ? Math.max(120, fragMaxY.get(fid).intValue() - fy) : 140;
+            cfShape.setBounds(fx, fy, fw, fh);
+        }
     }
 
     // ---------------------------------------------------------
@@ -1540,7 +1776,7 @@ public final class NativeDiagramRenderer {
             boolean hasContainerNesting
     ) {
         String mode = (layoutMode != null ? layoutMode.trim().toLowerCase() : "auto");
-        if ("none".equals(mode)) {
+        if ("none".equals(mode) || "SequenceDiagram".equalsIgnoreCase(diagramType)) {
             return;
         }
 

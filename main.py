@@ -10,11 +10,12 @@ WORKFLOW:
 3. Build the entire diagram in ONE call via `build_diagram(diagram_type, spec, mode="append"|"replace")`. Use compact 1-line strings in `spec` to save tokens:
    - ERD columns: "id: uuid PK", "user_id: uuid FK NOT NULL", "email: varchar(255) UNIQUE" | relations: "users 1:N orders"
    - Class members: "- field: Type", "+ method(a: int): void" | relations: "A *-- 1..* B", "A o-- 0..* B", "Sub --|> Base", "Impl ..|> IFace", "A ..> B"
-   - UseCase: actors/use_cases as names, relations: "Actor -- UseCase", "A ..> B <<include>>", "A ..> B <<extend: Point Name>>"
-   - State: "Init [initial]", "Active (entry: init)", "Done [final]" | transitions: "Init -> Active : start [ok]"
+   - UseCase: actors/use_cases as names, relations: "Actor -- UseCase", "A ..> B <<include>>", "A ..> B <<extend: Point Name>>", "Sub --|> Base"
+   - State: "Init [initial]", "Active (entry: init)", "Sub @Active", "Done [final]" | transitions: "Init -> Active : start [ok]"
    - Activity: nodes "Start [initial] @Lane", "Valid? [decision] @Lane" | flows "Valid? -> Next [yes]"
    - Deployment: nodes "Client [device]", "Docker [env] @AppHost" | artifacts "api.jar @Docker" | paths "Client -- AppHost : HTTPS (443)"
-   - Component: components "React SPA [spa]", "REST API [interface]", "Auth @Backend" | relations "React SPA ..> REST API <<use>>", "Backend ..|> REST API"
+   - Component: packages + components "React SPA [spa]", "REST API [interface]", "Auth @Backend" | relations "React SPA ..> REST API <<use>>", "Backend ..|> REST API"
+   - Sequence: lifelines "User [actor]", "UI", "API" | messages "User -> UI : login()", "API --> UI : JWT" | fragments [{operator:"alt", operands:[{guard:"[ok]", messages:[...]}]}]
 4. For small follow-up edits, use `patch_diagram(ops)`. For layout/routing tweaks, use `layout_diagram(...)`.
 5. Keep connector labels clean (no filler verbs like 'has'/'contains'); only call `export_diagram(format="png")` when the user asks or visual verification is genuinely needed.
 """

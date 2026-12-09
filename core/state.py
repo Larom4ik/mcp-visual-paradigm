@@ -15,6 +15,9 @@ from core.models import (
     NoteNode,
     PackageNode,
     RelationModel,
+    SequenceFragment,
+    SequenceLifeline,
+    SequenceMessage,
     StateNode,
     SystemBoundaryNode,
     UseCaseNode,
@@ -71,6 +74,9 @@ class ProjectState:
             self.deployment_nodes: dict[str, DeployNode] = {}
             self.deployment_artifacts: dict[str, ArtifactNode] = {}
             self.components: dict[str, ComponentNode] = {}
+            self.seq_lifelines: dict[str, SequenceLifeline] = {}
+            self.seq_fragments: dict[str, SequenceFragment] = {}
+            self.seq_messages: list[SequenceMessage] = []
             self.notes: dict[str, NoteNode] = {}
             self.system_boundary: Optional[SystemBoundaryNode] = None
             self.diagram_names: dict[str, str] = {}
@@ -92,6 +98,9 @@ class ProjectState:
             self.deployment_nodes.clear()
             self.deployment_artifacts.clear()
             self.components.clear()
+            self.seq_lifelines.clear()
+            self.seq_fragments.clear()
+            self.seq_messages.clear()
             self.notes.clear()
             self.system_boundary = None
             self.diagram_names.clear()
@@ -132,6 +141,10 @@ class ProjectState:
                 self.deployment_artifacts[node.id] = node
             elif isinstance(node, ComponentNode):
                 self.components[node.id] = node
+            elif isinstance(node, SequenceLifeline):
+                self.seq_lifelines[node.id] = node
+            elif isinstance(node, SequenceFragment):
+                self.seq_fragments[node.id] = node
             elif isinstance(node, NoteNode):
                 self.notes[node.id] = node
             elif isinstance(node, SystemBoundaryNode):
@@ -171,6 +184,8 @@ class ProjectState:
                 return self.deployment_artifacts[node_id]
             if node_id in self.components:
                 return self.components[node_id]
+            if node_id in self.seq_lifelines:
+                return self.seq_lifelines[node_id]
             if node_id in self.notes:
                 return self.notes[node_id]
             if self.system_boundary and self.system_boundary.id == node_id:
@@ -383,6 +398,16 @@ class ProjectState:
                     return comp
             return None
 
+    def find_lifeline(self, identifier: str) -> Optional[SequenceLifeline]:
+        """Find a SequenceLifeline by ID or Name."""
+        with self._lock:
+            if identifier in self.seq_lifelines:
+                return self.seq_lifelines[identifier]
+            for lf in self.seq_lifelines.values():
+                if lf.name == identifier or lf.name.lower() == identifier.lower():
+                    return lf
+            return None
+
     def set_state_behavior(
         self,
         state_ref: str,
@@ -419,7 +444,7 @@ class ProjectState:
     def class_relations(self) -> list[RelationModel]:
         items = [
             r for r in self.relations
-            if r.type in ("Association", "Generalization", "Composition", "Aggregation", "Dependency", "Realization")
+            if r.type in ("Association", "Generalization", "Composition", "Aggregation", "Dependency", "Usage", "Realization")
             and r.source_id in self.classes
         ]
         return _RelationList(items, self)
@@ -434,7 +459,7 @@ class ProjectState:
         items = [
             r for r in self.relations
             if r.type in ("Include", "Extend")
-            or (r.type == "Association" and (r.source_id in self.actors or r.source_id in self.use_cases))
+            or (r.type in ("Association", "Generalization") and (r.source_id in self.actors or r.source_id in self.use_cases))
         ]
         return _RelationList(items, self)
 

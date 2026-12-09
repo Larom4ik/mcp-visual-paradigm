@@ -94,12 +94,17 @@ _CLASS_REL_PATTERNS: list[tuple[str, str]] = [
 
 
 def parse_class_relation(item: Any) -> dict[str, Any]:
-    """Parse either a dict or shorthand like 'Order *-- OrderItem [1..1..*]' / 'Admin --|> User'."""
+    """Parse either a dict or shorthand like 'Order *-- OrderItem [1..1..*]' / 'Admin --|> User' / 'A ..> B <<use>>'."""
     if isinstance(item, dict):
         return item
     raw = str(item).strip()
     if not raw:
         return {}
+
+    force_usage = False
+    if re.search(r"(?:<<|«)\s*use\s*(?:>>|»)", raw, flags=re.IGNORECASE):
+        force_usage = True
+        raw = re.sub(r"(?:<<|«)\s*use\s*(?:>>|»)", "", raw, flags=re.IGNORECASE).strip()
 
     label = ""
     if ":" in raw and not re.search(r"\d:\d", raw):
@@ -131,10 +136,11 @@ def parse_class_relation(item: Any) -> dict[str, Any]:
                     src = sm.group(1).strip()
                     s_mult = sm.group(2).strip()
 
+            final_type = "Usage" if (force_usage and rel_type == "Dependency") else rel_type
             return {
                 "source": src,
                 "target": tgt,
-                "type": rel_type,
+                "type": final_type,
                 "name": label,
                 "source_multiplicity": s_mult,
                 "target_multiplicity": t_mult,
@@ -243,6 +249,10 @@ def parse_uc_relation(item: Any) -> dict[str, Any]:
     elif re.search(r"\bextend\b", raw, flags=re.IGNORECASE):
         rel_type = "Extend"
 
+    if "--|>" in raw:
+        parts = raw.split("--|>", 1)
+        return {"source": parts[0].strip(), "target": parts[1].strip(), "type": "Generalization", "extension_point": ""}
+
     m = re.match(r"^(.+?)\s*(?:\.\.>|--|->)\s*(.+)$", raw)
     if m:
         return {
@@ -259,21 +269,15 @@ def parse_uc_relation(item: Any) -> dict[str, Any]:
 # ---------------------------------------------------------
 
 def parse_state_item(item: Any) -> dict[str, Any]:
-    """Parse dict or shorthand like 'Initial [initial]' / 'Paid (entry: lock / do: process)' / 'Done [final]'."""
+    """Parse dict or shorthand like 'Initial [initial]' / 'Главное меню @Активная сессия (entry: load)' / 'Done [final]'."""
     if isinstance(item, dict):
         return item
     raw = str(item).strip()
     if not raw:
         return {}
 
-    st_type = "State"
-    tm = re.search(r"\[(initial|final|state)\]", raw, flags=re.IGNORECASE)
-    if tm:
-        st_type = tm.group(1).capitalize()
-        raw = (raw[: tm.start()] + raw[tm.end() :]).strip()
-
     entry = do_act = exit_act = ""
-    bm = re.search(r"\(([^)]+)\)\s*$", raw)
+    bm = re.search(r"\(([^)]*(?:entry|do|exit):[^)]*)\)\s*$", raw, flags=re.IGNORECASE)
     if bm:
         body = bm.group(1)
         raw = raw[: bm.start()].strip()
@@ -286,7 +290,19 @@ def parse_state_item(item: Any) -> dict[str, Any]:
             elif part.lower().startswith("exit:"):
                 exit_act = part[5:].strip()
 
-    return {"name": raw, "type": st_type, "entry": entry, "do": do_act, "exit": exit_act}
+    parent_state = None
+    pm = re.search(r"@([^@\[]+)$", raw)
+    if pm:
+        parent_state = pm.group(1).strip()
+        raw = raw[: pm.start()].strip()
+
+    st_type = "State"
+    tm = re.search(r"\[(initial|final|state)\]", raw, flags=re.IGNORECASE)
+    if tm:
+        st_type = tm.group(1).capitalize()
+        raw = (raw[: tm.start()] + raw[tm.end() :]).strip()
+
+    return {"name": raw, "type": st_type, "parent": parent_state, "entry": entry, "do": do_act, "exit": exit_act}
 
 
 def parse_state_transition(item: Any) -> dict[str, Any]:
@@ -456,6 +472,8 @@ def parse_component_node(item: Any) -> dict[str, Any]:
         tag = tm.group(1).strip()
         if tag.lower() == "interface":
             comp_type = "Interface"
+        elif tag.lower() in ("package", "pkg"):
+            comp_type = "Package"
         elif tag.lower() != "component":
             stereotype = tag
         raw = (raw[: tm.start()] + raw[tm.end() :]).strip()
@@ -493,3 +511,44 @@ def parse_component_relation(item: Any) -> dict[str, Any]:
         if m:
             return {"source": m.group(1).strip(), "target": m.group(2).strip(), "type": rtype, "name": label}
     return {}
+
+
+# ---------------------------------------------------------
+# 8. Sequence Diagram Shorthands
+# ---------------------------------------------------------
+
+def parse_sequence_lifeline(item: Any) -> dict[str, Any]:
+    """Parse dict or shorthand like 'Бухгалтер [actor]' / 'AuthController'."""
+    if isinstance(item, dict):
+        return item
+    raw = str(item).strip()
+    if not raw:
+        return {}
+    lf_type = "Lifeline"
+    if re.search(r"\[actor\]", raw, flags=re.IGNORECASE):
+        lf_type = "Actor"
+        raw = re.sub(r"\[actor\]", "", raw, flags=re.IGNORECASE).strip()
+    return {"name": raw, "type": lf_type}
+
+
+def parse_sequence_message(item: Any) -> dict[str, Any]:
+    """Parse dict or shorthand like 'Бухгалтер -> LoginPage : Ввод(login, password)' or 'AuthController --> LoginPage : JWT'."""
+    if isinstance(item, dict):
+        return item
+    raw = str(item).strip()
+    if not raw:
+        return {}
+    label = ""
+    if ":" in raw:
+        raw, label = raw.rsplit(":", 1)
+        raw = raw.strip()
+        label = label.strip()
+    if "-->" in raw:
+        src, tgt = raw.split("-->", 1)
+        kind = "Return"
+    elif "->" in raw:
+        src, tgt = raw.split("->", 1)
+        kind = "Self" if src.strip().lower() == tgt.strip().lower() else "Call"
+    else:
+        return {}
+    return {"source": src.strip(), "target": tgt.strip(), "name": label, "kind": kind}

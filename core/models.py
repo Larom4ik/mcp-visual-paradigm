@@ -22,6 +22,7 @@ ClassRelationType = Literal[
     "Composition",
     "Aggregation",
     "Dependency",
+    "Usage",
     "Realization",
 ]
 
@@ -157,7 +158,7 @@ EntityModel = EntityNode
 # 3. Use Case Diagram Models
 # ---------------------------------------------------------
 
-UCRelationType = Literal["Association", "Include", "Extend"]
+UCRelationType = Literal["Association", "Include", "Extend", "Generalization"]
 
 
 class ActorNode(BaseNode):
@@ -185,10 +186,11 @@ StateType = Literal["Initial", "State", "Final"]
 
 
 class StateNode(BaseNode):
-    """Represents a state vertex in a State Machine."""
+    """Represents a state vertex in a State Machine (supports nested composite states)."""
 
     name: str = Field(..., min_length=1, description="State name")
     type: StateType = Field(default="State", description="State vertex type: Initial, State, Final")
+    parent_state_id: Optional[str] = Field(default=None, description="Optional parent composite state ID")
     entry_action: str = Field(default="", description="Behavior executed upon state entry (entry / action)")
     do_activity: str = Field(default="", description="Ongoing activity executed while in state (do / activity)")
     exit_action: str = Field(default="", description="Behavior executed upon state exit (exit / action)")
@@ -385,17 +387,17 @@ class DeploymentRelation(RelationModel):
 # 9. Component Diagram Models
 # ---------------------------------------------------------
 
-ComponentElementType = Literal["Component", "Interface"]
+ComponentElementType = Literal["Component", "Interface", "Package"]
 ComponentRelationType = Literal["Dependency", "Usage", "Realization", "Association"]
 
 
 class ComponentNode(BaseNode):
-    """Represents a software Component or Interface in a UML Component Diagram."""
+    """Represents a software Component, Interface, or Package container in a UML Component Diagram."""
 
-    name: str = Field(..., min_length=1, description="Component or Interface name")
-    component_type: ComponentElementType = Field(default="Component", description="Component or Interface")
+    name: str = Field(..., min_length=1, description="Component, Interface, or Package name")
+    component_type: ComponentElementType = Field(default="Component", description="Component, Interface, or Package")
     stereotype: str = Field(default="", description="Optional stereotype (e.g. 'service', 'database', 'spa')")
-    parent_component_id: Optional[str] = Field(default=None, description="Optional parent component ID for nesting")
+    parent_component_id: Optional[str] = Field(default=None, description="Optional parent package/component ID for nesting")
     ports: list[str] = Field(default_factory=list, description="Optional port names exposed by this component")
 
 
@@ -403,6 +405,45 @@ class ComponentRelation(RelationModel):
     """Represents Dependency, Usage (required interface), Realization (provided interface), or Association."""
 
     type: str = Field(default="Dependency", description="Dependency, Usage, Realization, Association")
+
+
+# ---------------------------------------------------------
+# 10. Sequence Diagram Models
+# ---------------------------------------------------------
+
+LifelineType = Literal["Lifeline", "Actor"]
+MessageKind = Literal["Call", "Return", "Self", "Create", "Async"]
+
+
+class SequenceLifeline(BaseNode):
+    """Represents a Lifeline or Actor participant in a UML Sequence Diagram."""
+
+    name: str = Field(..., min_length=1, description="Participant name (e.g. 'Бухгалтер', 'AuthController')")
+    lifeline_type: LifelineType = Field(default="Lifeline", description="'Lifeline' or 'Actor'")
+
+
+class SequenceMessage(BaseNode):
+    """Represents a message exchanged between two lifelines in a Sequence Diagram."""
+
+    source_id: str = Field(..., description="Sender lifeline ID")
+    target_id: str = Field(..., description="Receiver lifeline ID")
+    name: str = Field(default="", description="Message signature/label")
+    kind: MessageKind = Field(default="Call", description="Call, Return, Self, Create, or Async")
+    fragment_id: Optional[str] = Field(default=None, description="Optional CombinedFragment ID")
+    operand_index: int = Field(default=0, description="Operand index inside CombinedFragment (0 for first branch, 1 for else)")
+
+
+class SequenceOperand(BaseModel):
+    """Represents a guarded operand branch inside a Combined Fragment (e.g. '[user != null]')."""
+
+    guard: str = Field(default="", description="Guard expression (e.g. '[user != null]')")
+
+
+class SequenceFragment(BaseNode):
+    """Represents a Combined Fragment (alt, opt, loop, par) in a Sequence Diagram."""
+
+    operator: str = Field(default="alt", description="alt, opt, loop, par, break, critical")
+    operands: list[SequenceOperand] = Field(default_factory=list, description="Guarded operand branches")
 
 
 # Backwards compatibility aliases

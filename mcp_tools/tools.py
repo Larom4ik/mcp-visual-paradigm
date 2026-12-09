@@ -31,6 +31,8 @@ from core.dsl_parser import (
     parse_er_column,
     parse_er_relation,
     parse_named_item,
+    parse_sequence_lifeline,
+    parse_sequence_message,
     parse_state_item,
     parse_state_transition,
     parse_uc_relation,
@@ -57,6 +59,10 @@ from core.models import (
     MethodModel,
     MethodParam,
     ParamDirectionType,
+    SequenceFragment,
+    SequenceLifeline,
+    SequenceMessage,
+    SequenceOperand,
     StateNode,
     StateType,
     TransitionModel,
@@ -96,6 +102,8 @@ def _norm_class_rel(rel_type: str) -> ClassRelationType:
         "composition": "Composition",
         "aggregation": "Aggregation",
         "dependency": "Dependency",
+        "usage": "Usage",
+        "use": "Usage",
         "realization": "Realization",
     }
     key = (rel_type or "association").strip().lower()
@@ -122,10 +130,11 @@ def _norm_uc_rel(rel_type: str) -> UCRelationType:
         "association": "Association",
         "include": "Include",
         "extend": "Extend",
+        "generalization": "Generalization",
     }
     key = (rel_type or "association").strip().lower()
     if key not in allowed:
-        raise ValueError(f"Invalid Use Case relation '{rel_type}'. Allowed: Association, Include, Extend")
+        raise ValueError(f"Invalid Use Case relation '{rel_type}'. Allowed: Association, Include, Extend, Generalization")
     return allowed[key]
 
 
@@ -147,11 +156,12 @@ def _norm_diagram_type(dtype: str) -> str:
         "activity": "ActivityDiagram", "activity_diagram": "ActivityDiagram", "activitydiagram": "ActivityDiagram", "workflow": "ActivityDiagram",
         "deployment": "DeploymentDiagram", "deployment_diagram": "DeploymentDiagram", "deploymentdiagram": "DeploymentDiagram", "infra": "DeploymentDiagram",
         "component": "ComponentDiagram", "component_diagram": "ComponentDiagram", "componentdiagram": "ComponentDiagram", "components": "ComponentDiagram",
+        "sequence": "SequenceDiagram", "sequence_diagram": "SequenceDiagram", "sequencediagram": "SequenceDiagram", "interaction": "SequenceDiagram",
         "batch": "Batch", "all": "Batch",
     }
     if norm not in mapping:
         raise ValueError(
-            f"Unknown diagram_type '{dtype}'. Use one of: class, erd, use_case, state, activity, deployment, component, batch."
+            f"Unknown diagram_type '{dtype}'. Use one of: class, erd, use_case, state, activity, deployment, component, sequence, batch."
         )
     return mapping[norm]
 
@@ -384,8 +394,9 @@ def _populate_use_cases(spec: dict[str, Any], warnings: list[str]) -> None:
 
 
 def _populate_states(spec: dict[str, Any], warnings: list[str]) -> None:
-    for s_raw in spec.get("states", []):
-        s = parse_state_item(s_raw)
+    parsed = [parse_state_item(s_raw) for s_raw in spec.get("states", [])]
+    # Pass 1: create states
+    for s in parsed:
         if not s.get("name"):
             continue
         st = state.find_state(s["name"])
@@ -405,6 +416,15 @@ def _populate_states(spec: dict[str, Any], warnings: list[str]) -> None:
             if s.get("entry"): st.entry_action = s["entry"]
             if s.get("do"): st.do_activity = s["do"]
             if s.get("exit"): st.exit_action = s["exit"]
+
+    # Pass 2: link nested composite parent states
+    for s in parsed:
+        parent_ref = s.get("parent") or s.get("parent_state")
+        if s.get("name") and parent_ref:
+            st = state.find_state(s["name"])
+            parent = state.find_state(str(parent_ref).strip())
+            if st and parent and st.id != parent.id:
+                st.parent_state_id = parent.id
 
     for t_raw in spec.get("transitions", spec.get("relations", [])):
         t = parse_state_transition(t_raw)
@@ -555,13 +575,19 @@ def _populate_components(spec: dict[str, Any], warnings: list[str]) -> None:
     raw_comps = spec.get("components", spec.get("nodes", []))
     parsed = [parse_component_node(c) for c in raw_comps]
 
-    # Pass 1: create components & interfaces
+    # Pass 1: create components, interfaces, and packages
+    for p in spec.get("packages", []):
+        if isinstance(p, str) and p.strip() and not state.find_component(p.strip()):
+            state.add_node(ComponentNode(name=p.strip(), component_type="Package"))
+        elif isinstance(p, dict) and p.get("name") and not state.find_component(p["name"].strip()):
+            state.add_node(ComponentNode(name=p["name"].strip(), component_type="Package", description=p.get("description", "")))
+
     for c in parsed:
         name = (c.get("name") or "").strip()
         if not name or state.find_component(name):
             continue
         ct_raw = str(c.get("component_type", c.get("type", "Component"))).strip().lower()
-        ct = "Interface" if ct_raw == "interface" else "Component"
+        ct = "Interface" if ct_raw == "interface" else ("Package" if ct_raw in ("package", "pkg") else "Component")
         state.add_node(
             ComponentNode(
                 name=name,
@@ -572,10 +598,17 @@ def _populate_components(spec: dict[str, Any], warnings: list[str]) -> None:
             )
         )
 
-    # Pass 2: link nested sub-components
+    # Pass 2: link nested packages & sub-components
+    for p in spec.get("packages", []):
+        if isinstance(p, dict) and p.get("name") and p.get("parent"):
+            comp = state.find_component(p["name"].strip())
+            parent = state.find_component(str(p["parent"]).strip())
+            if comp and parent and comp.id != parent.id:
+                comp.parent_component_id = parent.id
+
     for c in parsed:
         name = (c.get("name") or "").strip()
-        parent_ref = c.get("parent") or c.get("parent_component")
+        parent_ref = c.get("parent") or c.get("parent_component") or c.get("package")
         if name and parent_ref:
             comp = state.find_component(name)
             parent = state.find_component(str(parent_ref).strip())
@@ -595,6 +628,60 @@ def _populate_components(spec: dict[str, Any], warnings: list[str]) -> None:
         rt_raw = str(r.get("type", "Dependency")).strip().capitalize()
         rt = rt_raw if rt_raw in ("Dependency", "Usage", "Realization", "Association") else "Dependency"
         state.add_relation(ComponentRelation(source_id=src.id, target_id=tgt.id, type=rt, name=str(r.get("name", "")).strip()))
+
+
+def _populate_sequence(spec: dict[str, Any], warnings: list[str]) -> None:
+    for lf_raw in spec.get("lifelines", spec.get("participants", [])):
+        lf = parse_sequence_lifeline(lf_raw)
+        name = (lf.get("name") or "").strip()
+        if name and not state.find_lifeline(name):
+            lt = "Actor" if str(lf.get("type", "")).lower() == "actor" else "Lifeline"
+            state.add_node(SequenceLifeline(name=name, lifeline_type=lt, description=lf.get("description", "")))  # type: ignore
+
+    def _add_msg(m_raw: Any, frag_id: Optional[str] = None, op_idx: int = 0) -> None:
+        m = parse_sequence_message(m_raw)
+        if not m.get("source") or not m.get("target"):
+            return
+        src = state.find_lifeline(m["source"])
+        if src is None:
+            src = SequenceLifeline(name=m["source"])
+            state.add_node(src)
+        tgt = state.find_lifeline(m["target"])
+        if tgt is None:
+            tgt = SequenceLifeline(name=m["target"])
+            state.add_node(tgt)
+        k_raw = str(m.get("kind", "Call")).strip().capitalize()
+        kind = k_raw if k_raw in ("Call", "Return", "Self", "Create", "Async") else "Call"
+        state.seq_messages.append(
+            SequenceMessage(
+                source_id=src.id,
+                target_id=tgt.id,
+                name=str(m.get("name", "")).strip(),
+                kind=kind,  # type: ignore
+                fragment_id=frag_id,
+                operand_index=op_idx,
+            )
+        )
+
+    for m_raw in spec.get("messages", []):
+        _add_msg(m_raw)
+
+    for f_raw in spec.get("fragments", []):
+        if not isinstance(f_raw, dict):
+            continue
+        op_name = str(f_raw.get("operator", "alt")).strip().lower()
+        operands_spec = f_raw.get("operands", [])
+        operands = [
+            SequenceOperand(guard=str(o.get("guard", "")).strip())
+            for o in operands_spec
+            if isinstance(o, dict)
+        ]
+        frag = SequenceFragment(operator=op_name, operands=operands)
+        state.add_node(frag)
+        for idx, o in enumerate(operands_spec):
+            if isinstance(o, dict):
+                for m_raw in o.get("messages", []):
+                    _add_msg(m_raw, frag_id=frag.id, op_idx=idx)
 
 
 def _populate_notes(spec: dict[str, Any]) -> None:
@@ -720,6 +807,8 @@ def build_diagram(
             _populate_deployment(spec, warnings)
         elif canonical == "ComponentDiagram":
             _populate_components(spec, warnings)
+        elif canonical == "SequenceDiagram":
+            _populate_sequence(spec, warnings)
         elif canonical == "Batch":
             _populate_classes(spec, warnings)
             _populate_erd(spec, warnings)
@@ -728,6 +817,7 @@ def build_diagram(
             _populate_activity(spec, warnings)
             _populate_deployment(spec, warnings)
             _populate_components(spec, warnings)
+            _populate_sequence(spec, warnings)
         _populate_notes(spec)
 
         lint_report = ArchitectureLinter(state).lint(auto_fix=True)
