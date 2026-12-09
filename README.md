@@ -102,7 +102,7 @@ powershell -ExecutionPolicy Bypass -File plugin\build.ps1 -DeployOnly
 
 ## MCP Client Configuration
 
-Add the server to your MCP client using the path to your virtual environment's Python executable (or global `python`) and `main.py`.
+Add the server to your MCP client and replace `C:\\path\\to\\mcp-visual-paradigm` (or `/path/to/mcp-visual-paradigm` on macOS/Linux) with the directory where you cloned this repository.
 
 <details open>
 <summary><strong>Cursor</strong> (<code>.cursor/mcp.json</code> or global MCP settings)</summary>
@@ -111,8 +111,8 @@ Add the server to your MCP client using the path to your virtual environment's P
 {
   "mcpServers": {
     "visual-paradigm": {
-      "command": "D:\\mcp\\mcp-visual-paradigm\\.venv\\Scripts\\python.exe",
-      "args": ["D:\\mcp\\mcp-visual-paradigm\\main.py"]
+      "command": "C:\\path\\to\\mcp-visual-paradigm\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\mcp-visual-paradigm\\main.py"]
     }
   }
 }
@@ -127,8 +127,8 @@ Add the server to your MCP client using the path to your virtual environment's P
 {
   "mcpServers": {
     "visual-paradigm": {
-      "command": "D:\\mcp\\mcp-visual-paradigm\\.venv\\Scripts\\python.exe",
-      "args": ["D:\\mcp\\mcp-visual-paradigm\\main.py"]
+      "command": "C:\\path\\to\\mcp-visual-paradigm\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\mcp-visual-paradigm\\main.py"]
     }
   }
 }
@@ -145,8 +145,8 @@ Add the same `visual-paradigm` block inside your client's MCP configuration file
 {
   "mcpServers": {
     "visual-paradigm": {
-      "command": "D:\\mcp\\mcp-visual-paradigm\\.venv\\Scripts\\python.exe",
-      "args": ["D:\\mcp\\mcp-visual-paradigm\\main.py"]
+      "command": "C:\\path\\to\\mcp-visual-paradigm\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\mcp-visual-paradigm\\main.py"]
     }
   }
 }
