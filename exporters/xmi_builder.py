@@ -629,6 +629,32 @@ class XMIBuilder:
                 assoc_vp = ET.SubElement(assoc_elem, f"{{{XMI_NS}}}Extension", {"extender": "Visual Paradigm"})
                 ET.SubElement(assoc_vp, "qualityScore", {"value": "-1"})
 
+    def _match_fk_for_column(self, ent: EntityNode, col_name: str) -> Optional[str]:
+        """Find the specific FK relation ID corresponding to a foreign key column on an entity."""
+        related_fks = [
+            rel for rel in self.state.er_relations
+            if (rel.type in ("1:1", "1:N", "M:N", "N:M") and rel.target_id == ent.id)
+            or (rel.type in ("N:1", "M:1") and rel.source_id == ent.id)
+        ]
+        if not related_fks:
+            related_fks = [
+                rel for rel in self.state.er_relations
+                if rel.target_id == ent.id or rel.source_id == ent.id
+            ]
+        if not related_fks:
+            return None
+
+        col_lower = (col_name or "").lower()
+        for rel in related_fks:
+            other_id = rel.source_id if rel.target_id == ent.id else rel.target_id
+            other_ent = self.state.find_entity(other_id)
+            if other_ent:
+                o_lower = other_ent.name.lower()
+                o_singular = o_lower[:-1] if o_lower.endswith("s") and len(o_lower) > 2 else o_lower
+                if (o_singular and o_singular in col_lower) or (o_lower and o_lower in col_lower):
+                    return rel.id
+        return related_fks[0].id
+
     def _build_er_metamodel(self) -> None:
         assert self.model is not None
 
@@ -675,12 +701,8 @@ class XMIBuilder:
                 )
                 ET.SubElement(ent_vp_ext, "documentation", {"value": ent.description})
 
-            # 1. Native VP children container for DBTable importer (v/dqn/ai.class)
+            # 1. Native VP children container for DBTable importer
             childrens_elem = ET.SubElement(ent_elem, "childrens")
-            matching_fks = [
-                rel.id for rel in self.state.er_relations
-                if rel.target_id == ent.id or rel.source_id == ent.id
-            ]
             for col in ent.columns:
                 col_type_int, col_type_name, col_len = self._map_sql_type_to_vp(col.type)
                 if col.length:
@@ -690,6 +712,7 @@ class XMIBuilder:
                 col_unique_str = str(getattr(col, "is_unique", False)).lower()
                 col_pk_str = str(col.is_primary_key).lower()
                 col_fk_str = str(col.is_foreign_key).lower()
+                matched_fk_id = self._match_fk_for_column(ent, col.name) if col.is_foreign_key else None
 
                 col_elem_attrs = {
                     f"{{{XMI_NS}}}type": "uml:dbColumn",
@@ -705,8 +728,8 @@ class XMIBuilder:
                     "foreignKey": col_fk_str,
                     "syncType": "1",
                 }
-                if col.is_foreign_key and matching_fks:
-                    col_elem_attrs["foreignKeyConstraints"] = matching_fks[0]
+                if matched_fk_id:
+                    col_elem_attrs["foreignKeyConstraints"] = matched_fk_id
                 if col.is_primary_key:
                     col_elem_attrs["idGenerator"] = "native"
                 if getattr(col, "default_value", None):
@@ -719,8 +742,8 @@ class XMIBuilder:
                 ET.SubElement(col_vp, "unique", {"value": col_unique_str})
                 ET.SubElement(col_vp, "primaryKey", {"value": col_pk_str})
                 ET.SubElement(col_vp, "foreignKey", {"value": col_fk_str})
-                if col.is_foreign_key and matching_fks:
-                    ET.SubElement(col_vp, "foreignKeyConstraints", {"value": matching_fks[0]})
+                if matched_fk_id:
+                    ET.SubElement(col_vp, "foreignKeyConstraints", {"value": matched_fk_id})
                 if getattr(col, "description", ""):
                     ET.SubElement(col_vp, "documentation", {"value": col.description})
 
@@ -806,6 +829,9 @@ class XMIBuilder:
                 from_mult = "0..*"
                 to_mult = "0..*"
 
+            child_ent = tgt if rel.type in ("1:1", "1:N") else src
+            is_identifying_str = str(any(c.is_pk and c.is_fk for c in child_ent.columns)).lower()
+
             fk_elem = ET.SubElement(
                 self.model,
                 "ownedMember",
@@ -817,7 +843,7 @@ class XMIBuilder:
                     "to": rel.target_id,
                     "fromMultiplicity": from_mult,
                     "toMultiplicity": to_mult,
-                    "identifying": "false",
+                    "identifying": is_identifying_str,
                     "syncType": "1",
                     "visibility": "public",
                     "isAbstract": "false",
@@ -834,7 +860,7 @@ class XMIBuilder:
             ET.SubElement(fk_vp, "to", {"value": rel.target_id})
             ET.SubElement(fk_vp, "fromMultiplicity", {"value": from_mult})
             ET.SubElement(fk_vp, "toMultiplicity", {"value": to_mult})
-            ET.SubElement(fk_vp, "identifying", {"value": "false"})
+            ET.SubElement(fk_vp, "identifying", {"value": is_identifying_str})
             ET.SubElement(fk_vp, "syncType", {"value": "1"})
             ET.SubElement(fk_vp, "qualityScore", {"value": "-1"})
             if getattr(rel, "description", ""):
@@ -894,8 +920,9 @@ class XMIBuilder:
                     ET.SubElement(c_props, "property", {"name": "unique", "type": "boolean", "value": str(getattr(col, "is_unique", False)).lower()})
                     ET.SubElement(c_props, "property", {"name": "primaryKey", "type": "boolean", "value": str(col.is_primary_key).lower()})
                     ET.SubElement(c_props, "property", {"name": "foreignKey", "type": "boolean", "value": str(col.is_foreign_key).lower()})
-                    if col.is_foreign_key and matching_fks:
-                        ET.SubElement(c_props, "property", {"name": "foreignKeyConstraints", "type": "modelRefs", "value": matching_fks[0]})
+                    matched_fk_id = self._match_fk_for_column(ent, col.name) if col.is_foreign_key else None
+                    if matched_fk_id:
+                        ET.SubElement(c_props, "property", {"name": "foreignKeyConstraints", "type": "modelRefs", "value": matched_fk_id})
                     ET.SubElement(c_props, "property", {"name": "index", "type": "boolean", "value": "false"})
                     ET.SubElement(c_props, "property", {"name": "syncType", "type": "int", "value": "1"})
                     ET.SubElement(c_props, "property", {"name": "generated", "type": "int", "value": "0"})
@@ -1810,11 +1837,33 @@ class XMIBuilder:
         tgt_mult: str = "",
         is_transition: bool = False,
         is_uc_stereotype: bool = False,
+        is_loopback: bool = False,
+        src_port: tuple[int, int] = (0, 1),
+        tgt_port: tuple[int, int] = (0, 1),
+        channel_offset: int = 0,
     ) -> None:
-        """Add fully-styled OMG DiagramElement connector with Visual Paradigm data binding."""
-        wp1, wp2 = WaypointRoutingEngine.calculate_waypoints(src_p, tgt_p)
-        mid_x = (wp1[0] + wp2[0]) // 2
-        mid_y = (wp1[1] + wp2[1]) // 2
+        """Add fully-styled OMG DiagramElement connector with orthogonal multi-point routing."""
+        if creator_diag_type == "UseCaseDiagram" or rel_type == "Anchor":
+            wp1, wp2 = WaypointRoutingEngine.calculate_waypoints(src_p, tgt_p)
+            waypoints = [wp1, wp2]
+            conn_style_val = "1"
+        else:
+            waypoints = WaypointRoutingEngine.calculate_orthogonal_route(
+                src_p,
+                tgt_p,
+                is_loopback=is_loopback,
+                src_port=src_port,
+                tgt_port=tgt_port,
+                channel_offset=channel_offset,
+            )
+            wp1, wp2 = waypoints[0], waypoints[-1]
+            conn_style_val = "3"
+
+        mid_seg_a = waypoints[len(waypoints) // 2 - 1]
+        mid_seg_b = waypoints[len(waypoints) // 2]
+        mid_x = (mid_seg_a[0] + mid_seg_b[0]) // 2
+        mid_y = (mid_seg_a[1] + mid_seg_b[1]) // 2
+        geometry_str = ";".join(f"{px},{py}" for px, py in waypoints) + ";"
 
         # In Visual Paradigm, StateMachine transitions must use Transition2, and ERD must use DBForeignKey
         if is_transition or rel_type in ("Transition", "Transition2"):
@@ -1831,7 +1880,6 @@ class XMIBuilder:
         ) or rel_name in ("Association", "Composition", "Aggregation", "Generalization", "Realization", "Dependency", "")
 
         if creator_diag_type == "UseCaseDiagram" and not is_uc_stereotype and rel_type not in ("Include", "Extend"):
-            # UML 2.5: Actor-to-UseCase associations are clean lines without default title or role text
             show_name_val = "0"
             caption_vis = "false"
         elif rel_type in ("Include", "Extend") or is_uc_stereotype:
@@ -1860,7 +1908,7 @@ class XMIBuilder:
                 f"{{{XMI_NS}}}id": f"conn_{rel_id}",
                 "fromDiagramElement": src_p.shape_id,
                 "toDiagramElement": tgt_p.shape_id,
-                "geometry": f"{wp1[0]},{wp1[1]};{wp2[0]},{wp2[1]};",
+                "geometry": geometry_str,
                 "preferredShapeType": effective_shape_type,
                 "subject": rel_id,
             },
@@ -1893,7 +1941,7 @@ class XMIBuilder:
         ET.SubElement(c_props, "aforeground", {"value": "Cr:0,0,0,255"})
         ET.SubElement(c_props, "acreatorDiagramType", {"value": creator_diag_type})
         ET.SubElement(c_props, "aselectable", {"value": "true"})
-        ET.SubElement(c_props, "aconnectorStyle", {"value": "3"})
+        ET.SubElement(c_props, "aconnectorStyle", {"value": conn_style_val})
         ET.SubElement(c_props, "aconnectorLineJumps", {"value": "1"})
         ET.SubElement(c_props, "aconnectorLabelOrientation", {"value": "0"})
         ET.SubElement(c_props, "ashowConnectorName", {"value": show_name_val})
@@ -1917,12 +1965,12 @@ class XMIBuilder:
         if effective_shape_type == "DBForeignKey":
             ET.SubElement(c_props, "afromPinType", {"value": "1"})
             ET.SubElement(c_props, "atoPinType", {"value": "1"})
-            ET.SubElement(c_props, "auseFromShapeCenter", {"value": "true"})
-            ET.SubElement(c_props, "auseToShapeCenter", {"value": "true"})
+            ET.SubElement(c_props, "auseFromShapeCenter", {"value": "false"})
+            ET.SubElement(c_props, "auseToShapeCenter", {"value": "false"})
             ET.SubElement(c_props, "afromConnectType", {"value": "0"})
             ET.SubElement(c_props, "atoConnectType", {"value": "0"})
-            ET.SubElement(c_props, "arequestRebuild", {"value": "false"})
-            ET.SubElement(c_props, "arequestResetLabels", {"value": "false"})
+            ET.SubElement(c_props, "arequestRebuild", {"value": "true"})
+            ET.SubElement(c_props, "arequestResetLabels", {"value": "true"})
             ET.SubElement(c_props, "apaintThroughLabel", {"value": "2"})
 
         line_style = "2" if rel_type in ("Include", "Extend", "Dependency", "Realization", "Anchor") else "1"
@@ -1937,27 +1985,29 @@ class XMIBuilder:
         placements: dict[str, NodePlacement],
         creator_diag_type: str,
     ) -> None:
-        """Render relevant Notes and their connecting Anchor lines on the diagram canvas."""
+        """Render Notes in a clean non-overlapping right margin column with Anchor connectors."""
         relevant_notes = [
             n for n in self.state.notes.values()
             if (n.target_id and n.target_id in target_node_ids) or (not n.target_id and creator_diag_type == "ClassDiagram")
         ]
+        if not relevant_notes:
+            return
+
+        max_x = max((p.x + p.width for p in placements.values()), default=60)
+        note_col_x = max_x + 70
+        curr_note_y = 60
+
         for note in relevant_notes:
             tgt_p = placements.get(note.target_id) if note.target_id else None
-            if tgt_p:
-                nx = tgt_p.x + tgt_p.width + 50
-                ny = tgt_p.y
-            else:
-                max_x = max((p.x + p.width for p in placements.values()), default=60)
-                nx = max_x + 60
-                ny = 60
-            nw = 200
-            nh = max(60, min(140, 24 + len(note.text) // 2))
+            nw = 220
+            nh = max(60, min(150, 28 + (len(note.text) // 28) * 16))
+            ny = max(curr_note_y, tgt_p.y) if tgt_p else curr_note_y
+            curr_note_y = ny + nh + 24
 
             note_p = NodePlacement(
                 node_id=note.id,
                 shape_id=f"shape_{note.id}",
-                x=nx,
+                x=note_col_x,
                 y=ny,
                 width=nw,
                 height=nh,
@@ -2005,8 +2055,8 @@ class XMIBuilder:
         ET.SubElement(diag_props, "ashowConnectorName", {"value": "0"})
         ET.SubElement(diag_props, "aeditable", {"value": "true"})
         ET.SubElement(diag_props, "adiagramBackground", {"value": "Cr:255,255,255,255"})
-        ET.SubElement(diag_props, "aconnectorStyle", {"value": "1"})
-        ET.SubElement(diag_props, "aconnectorLineJumps", {"value": "0"})
+        ET.SubElement(diag_props, "aconnectorStyle", {"value": "1" if diag_type == "UseCaseDiagram" else "3"})
+        ET.SubElement(diag_props, "aconnectorLineJumps", {"value": "1"})
         ET.SubElement(diag_props, "ashowClassEmptyCompartments", {"value": "2"})
         ET.SubElement(diag_props, "ashowAttributesType", {"value": "1"})
         ET.SubElement(diag_props, "ashowOperationsParameters", {"value": "1"})
@@ -2030,6 +2080,37 @@ class XMIBuilder:
 
         omg_elements = ET.SubElement(omg_diag, f"{{{UML_NS}}}Diagram.element")
         return omg_diag, omg_elements
+
+    @staticmethod
+    def _compute_port_assignments(
+        relations: list[RelationModel],
+        placements: dict[str, NodePlacement],
+    ) -> dict[str, tuple[tuple[int, int], tuple[int, int], int]]:
+        """Spread connector ports along shared source/target edges and assign distinct routing channels."""
+        out_counts: dict[str, int] = {}
+        in_counts: dict[str, int] = {}
+        valid_rels: list[RelationModel] = []
+        for rel in relations:
+            if rel.source_id in placements and rel.target_id in placements:
+                valid_rels.append(rel)
+                out_counts[rel.source_id] = out_counts.get(rel.source_id, 0) + 1
+                in_counts[rel.target_id] = in_counts.get(rel.target_id, 0) + 1
+
+        out_seen: dict[str, int] = {}
+        in_seen: dict[str, int] = {}
+        pair_seen: dict[tuple[str, str], int] = {}
+        result: dict[str, tuple[tuple[int, int], tuple[int, int], int]] = {}
+        for idx, rel in enumerate(valid_rels):
+            si = out_seen.get(rel.source_id, 0)
+            out_seen[rel.source_id] = si + 1
+            ti = in_seen.get(rel.target_id, 0)
+            in_seen[rel.target_id] = ti + 1
+            pair_key = tuple(sorted((rel.source_id, rel.target_id)))
+            p_idx = pair_seen.get(pair_key, 0)
+            pair_seen[pair_key] = p_idx + 1
+            channel = (p_idx if p_idx % 2 == 0 else -p_idx) + ((idx % 3) - 1)
+            result[rel.id] = ((si, out_counts[rel.source_id]), (ti, in_counts[rel.target_id]), channel)
+        return result
 
     def _build_visual_layers(self) -> None:
         """Inject OMG <uml:Diagram> and <uml:DiagramElement> using Smart Layout Engines."""
@@ -2070,10 +2151,12 @@ class XMIBuilder:
                     )
 
             # 3. Add Connectors
+            class_ports = self._compute_port_assignments(self.state.class_relations, class_placements)
             for rel in self.state.class_relations:
                 if rel.source_id in class_placements and rel.target_id in class_placements:
                     src_p = class_placements[rel.source_id]
                     tgt_p = class_placements[rel.target_id]
+                    s_port, t_port, chan = class_ports.get(rel.id, ((0, 1), (0, 1), 0))
                     clean_name, s_mult, t_mult = sanitize_class_relation(
                         rel.type,
                         rel.name,
@@ -2090,6 +2173,9 @@ class XMIBuilder:
                         creator_diag_type="ClassDiagram",
                         src_mult=s_mult,
                         tgt_mult=t_mult,
+                        src_port=s_port,
+                        tgt_port=t_port,
+                        channel_offset=chan,
                     )
 
             # 4. Render Notes for Class Diagram
@@ -2118,10 +2204,12 @@ class XMIBuilder:
                     caption_side=12,
                 )
 
+            er_ports = self._compute_port_assignments(self.state.er_relations, er_placements)
             for rel in self.state.er_relations:
                 if rel.source_id in er_placements and rel.target_id in er_placements:
                     src_p = er_placements[rel.source_id]
                     tgt_p = er_placements[rel.target_id]
+                    s_port, t_port, chan = er_ports.get(rel.id, ((0, 1), (0, 1), 0))
                     self._add_connector_element(
                         omg_elements,
                         rel_id=rel.id,
@@ -2132,6 +2220,9 @@ class XMIBuilder:
                         creator_diag_type="ERDiagram",
                         src_mult="",
                         tgt_mult="",
+                        src_port=s_port,
+                        tgt_port=t_port,
+                        channel_offset=chan,
                     )
 
             # Render Notes for ER Diagram
@@ -2249,10 +2340,13 @@ class XMIBuilder:
                     caption_side=12 if shape_type == "State2" else 1,
                 )
 
+            sm_ports = self._compute_port_assignments(self.state.transitions, sm_placements)
             for tr in self.state.transitions:
                 if tr.source_id in sm_placements and tr.target_id in sm_placements:
                     src_p = sm_placements[tr.source_id]
                     tgt_p = sm_placements[tr.target_id]
+                    s_port, t_port, chan = sm_ports.get(tr.id, ((0, 1), (0, 1), 0))
+                    is_back_edge = (src_p.x >= tgt_p.x)
                     lbl = tr.trigger_event
                     if tr.guard_condition:
                         guard_fmt = tr.guard_condition if tr.guard_condition.startswith("[") else f"[{tr.guard_condition}]"
@@ -2267,6 +2361,10 @@ class XMIBuilder:
                         tgt_p=tgt_p,
                         creator_diag_type="StateDiagram",
                         is_transition=True,
+                        is_loopback=is_back_edge,
+                        src_port=s_port,
+                        tgt_port=t_port,
+                        channel_offset=chan,
                     )
 
             # Render Notes for State Machine Diagram
@@ -2322,10 +2420,13 @@ class XMIBuilder:
                     )
 
             # 3. Control and Object Flows
+            act_ports = self._compute_port_assignments(self.state.activity_flows, act_placements)
             for flow in self.state.activity_flows:
                 if flow.source_id in act_placements and flow.target_id in act_placements:
                     src_p = act_placements[flow.source_id]
                     tgt_p = act_placements[flow.target_id]
+                    s_port, t_port, chan = act_ports.get(flow.id, ((0, 1), (0, 1), 0))
+                    is_back_edge = (src_p.y > tgt_p.y + tgt_p.height)
                     src_node = self.state.find_activity_node(flow.source_id)
                     src_type = src_node.type if src_node else "Action"
                     guard_text = getattr(flow, "guard", "") or getattr(flow, "guard_condition", "")
@@ -2345,6 +2446,10 @@ class XMIBuilder:
                         src_p=src_p,
                         tgt_p=tgt_p,
                         creator_diag_type="ActivityDiagram",
+                        is_loopback=is_back_edge,
+                        src_port=s_port,
+                        tgt_port=t_port,
+                        channel_offset=chan,
                     )
 
             # 4. Render Notes for Activity Diagram
@@ -2390,10 +2495,12 @@ class XMIBuilder:
                     )
 
             # 3. Connectors (CommunicationPath & Deployment)
+            dep_ports = self._compute_port_assignments(self.state.deployment_relations, dep_placements)
             for rel in self.state.deployment_relations:
                 if rel.source_id in dep_placements and rel.target_id in dep_placements:
                     src_p = dep_placements[rel.source_id]
                     tgt_p = dep_placements[rel.target_id]
+                    s_port, t_port, chan = dep_ports.get(rel.id, ((0, 1), (0, 1), 0))
                     proto = getattr(rel, "protocol", "")
                     clean_name, clean_proto = sanitize_deployment_relation(
                         rel_type=rel.type,
@@ -2409,6 +2516,9 @@ class XMIBuilder:
                         src_p=src_p,
                         tgt_p=tgt_p,
                         creator_diag_type="DeploymentDiagram",
+                        src_port=s_port,
+                        tgt_port=t_port,
+                        channel_offset=chan,
                     )
 
             # 4. Render Notes for Deployment Diagram

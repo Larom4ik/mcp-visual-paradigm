@@ -1,0 +1,512 @@
+"""Native Visual Paradigm OpenAPI JSON payload builder and Live Sync HTTP client.
+
+Converts ProjectState directly into compact JSON payloads consumed by the
+Java plugin's POST /render endpoint, bypassing XMI import completely in Live Sync mode.
+"""
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Optional
+
+from core.linter import ArchitectureLinter
+from core.sanitizer import (
+    sanitize_activity_flow,
+    sanitize_class_relation,
+    sanitize_deployment_relation,
+    sanitize_use_case_relation,
+)
+from core.state import ProjectState
+from exporters.layout_engine import (
+    ActivityFlowLayout,
+    DeploymentTopologyLayout,
+    ERDClusterLayout,
+    HierarchicalClassLayout,
+    NodePlacement,
+    StateMachineFlowLayout,
+    UseCaseTierLayout,
+)
+from exporters.xmi_builder import XMIBuilder
+
+VP_BRIDGE_URL = "http://127.0.0.1:19842"
+
+
+def _bounds_dict(p: Optional[NodePlacement]) -> dict[str, int]:
+    if not p:
+        return {}
+    return {"x": int(p.x), "y": int(p.y), "w": int(p.width), "h": int(p.height)}
+
+
+def _collect_notes(
+    state: ProjectState,
+    target_ids: set[str],
+    placements: dict[str, NodePlacement],
+    include_unattached: bool = False,
+) -> list[dict[str, Any]]:
+    notes_out: list[dict[str, Any]] = []
+    relevant = [
+        n for n in state.notes.values()
+        if (n.target_id and n.target_id in target_ids) or (include_unattached and not n.target_id)
+    ]
+    if not relevant:
+        return notes_out
+
+    max_x = max((p.x + p.width for p in placements.values()), default=60)
+    note_x = max_x + 70
+    curr_y = 60
+
+    for note in relevant:
+        tgt_p = placements.get(note.target_id) if note.target_id else None
+        nh = max(60, min(150, 28 + (len(note.text) // 28) * 16))
+        ny = max(curr_y, tgt_p.y) if tgt_p else curr_y
+        curr_y = ny + nh + 24
+        notes_out.append({
+            "id": note.id,
+            "text": note.text,
+            "target_id": note.target_id or "",
+            "x": note_x,
+            "y": ny,
+            "w": 220,
+            "h": nh,
+        })
+    return notes_out
+
+
+def build_native_render_payload(
+    state: ProjectState,
+    diagram_types: Optional[list[str]] = None,
+    layout: str = "auto",
+    connector_style: str = "rectilinear",
+    replace: bool = True,
+) -> dict[str, Any]:
+    """Build JSON payload for POST /render covering requested (or all populated) diagrams."""
+    ArchitectureLinter(state).lint(auto_fix=True)
+
+    wanted = {d.lower() for d in diagram_types} if diagram_types else None
+    diagrams: list[dict[str, Any]] = []
+    sql_mapper = XMIBuilder(state)
+
+    # 1. Class Diagram
+    if (state.classes or state.packages) and (wanted is None or "classdiagram" in wanted or "class" in wanted):
+        placements = HierarchicalClassLayout(start_x=60, start_y=60, gap_x=60, gap_y=100).layout(state)
+        pkg_list = []
+        for pid, pkg in state.packages.items():
+            item: dict[str, Any] = {
+                "id": pid,
+                "name": pkg.name,
+                "parent_id": pkg.parent_package_id or "",
+                "description": pkg.description,
+            }
+            item.update(_bounds_dict(placements.get(pid)))
+            pkg_list.append(item)
+
+        cls_list = []
+        for cid, cls in state.classes.items():
+            item = {
+                "id": cid,
+                "name": cls.name,
+                "element_type": cls.element_type,
+                "is_abstract": cls.is_abstract,
+                "package_id": cls.package_id or "",
+                "description": cls.description,
+                "attributes": [
+                    {
+                        "name": a.name,
+                        "type": a.type,
+                        "visibility": a.visibility,
+                        "multiplicity": a.multiplicity,
+                        "description": a.description,
+                    }
+                    for a in cls.attributes
+                ],
+                "methods": [
+                    {
+                        "name": m.name,
+                        "return_type": m.return_type,
+                        "visibility": "public",
+                        "description": m.description,
+                        "params": [
+                            {"name": p.name, "type": p.type, "direction": p.direction}
+                            for p in m.params
+                        ],
+                    }
+                    for m in cls.methods
+                ],
+            }
+            item.update(_bounds_dict(placements.get(cid)))
+            cls_list.append(item)
+
+        rel_list = []
+        for rel in state.class_relations:
+            clean_name, s_mult, t_mult = sanitize_class_relation(
+                rel.type, rel.name, rel.source_multiplicity, rel.target_multiplicity
+            )
+            rel_list.append({
+                "source_id": rel.source_id,
+                "target_id": rel.target_id,
+                "type": rel.type,
+                "name": clean_name,
+                "source_multiplicity": s_mult,
+                "target_multiplicity": t_mult,
+            })
+
+        diagrams.append({
+            "type": "ClassDiagram",
+            "name": state.diagram_names.get("ClassDiagram", "Class Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "packages": pkg_list,
+            "classes": cls_list,
+            "relations": rel_list,
+            "notes": _collect_notes(
+                state,
+                set(state.classes.keys()) | set(state.packages.keys()),
+                placements,
+                include_unattached=True,
+            ),
+        })
+
+    # 2. ER Diagram
+    if state.entities and (wanted is None or "erdiagram" in wanted or "erd" in wanted):
+        placements = ERDClusterLayout(start_x=60, start_y=60, gap_x=90, gap_y=110).layout(state)
+        ent_list = []
+        for eid, ent in state.entities.items():
+            cols_out = []
+            for col in ent.columns:
+                vp_int, vp_name, vp_len = sql_mapper._map_sql_type_to_vp(col.type)
+                if col.length:
+                    vp_len = col.length
+                cols_out.append({
+                    "name": col.name,
+                    "type": col.type,
+                    "vp_type": vp_int,
+                    "type_name": vp_name,
+                    "length": vp_len,
+                    "is_pk": col.is_pk,
+                    "is_fk": col.is_fk,
+                    "is_nullable": col.is_nullable,
+                    "is_unique": col.is_unique,
+                    "description": col.description,
+                })
+            item = {
+                "id": eid,
+                "name": ent.name,
+                "description": ent.description,
+                "columns": cols_out,
+            }
+            item.update(_bounds_dict(placements.get(eid)))
+            ent_list.append(item)
+
+        rel_list = [
+            {
+                "source_id": rel.source_id,
+                "target_id": rel.target_id,
+                "type": rel.type,
+                "description": rel.description,
+            }
+            for rel in state.er_relations
+        ]
+
+        diagrams.append({
+            "type": "ERDiagram",
+            "name": state.diagram_names.get("ERDiagram", "Entity Relationship Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "entities": ent_list,
+            "relations": rel_list,
+            "notes": _collect_notes(state, set(state.entities.keys()), placements),
+        })
+
+    # 3. Use Case Diagram
+    if (state.actors or state.use_cases) and (wanted is None or "usecasediagram" in wanted or "use_case" in wanted or "usecase" in wanted):
+        placements = UseCaseTierLayout(col1_x=80, col2_x=340, start_y=60).layout(state)
+        actors_out = []
+        for aid, act in state.actors.items():
+            item = {"id": aid, "name": act.name, "description": act.description}
+            item.update(_bounds_dict(placements.get(aid)))
+            actors_out.append(item)
+
+        ucs_out = []
+        for uid, uc in state.use_cases.items():
+            item = {"id": uid, "name": uc.name, "description": uc.description}
+            item.update(_bounds_dict(placements.get(uid)))
+            ucs_out.append(item)
+
+        sb_out = None
+        if state.system_boundary and state.use_cases:
+            sb = state.system_boundary
+            target_ucs = [placements[uid] for uid in sb.use_case_ids if uid in placements]
+            if not target_ucs:
+                target_ucs = [p for p in placements.values() if p.node_id in state.use_cases]
+            sb_out = {
+                "id": sb.id,
+                "name": sb.name,
+                "use_case_ids": list(sb.use_case_ids),
+            }
+            if target_ucs:
+                min_x = min(p.x for p in target_ucs) - 45
+                min_y = min(p.y for p in target_ucs) - 55
+                max_x = max(p.x + p.width for p in target_ucs) + 45
+                max_y = max(p.y + p.height for p in target_ucs) + 45
+                sb_out.update({"x": min_x, "y": min_y, "w": max_x - min_x, "h": max_y - min_y})
+
+        rel_list = [
+            {
+                "source_id": rel.source_id,
+                "target_id": rel.target_id,
+                "type": rel.type,
+                "name": sanitize_use_case_relation(rel.type, rel.name),
+            }
+            for rel in state.uc_relations
+        ]
+
+        diagrams.append({
+            "type": "UseCaseDiagram",
+            "name": state.diagram_names.get("UseCaseDiagram", "Use Case Diagram"),
+            "layout": layout,
+            "connector_style": "oblique",
+            "replace": replace,
+            "actors": actors_out,
+            "use_cases": ucs_out,
+            "system_boundary": sb_out,
+            "relations": rel_list,
+            "notes": _collect_notes(state, set(state.actors.keys()) | set(state.use_cases.keys()), placements),
+        })
+
+    # 4. State Machine Diagram
+    if state.states and (wanted is None or "statediagram" in wanted or "state" in wanted):
+        placements = StateMachineFlowLayout(start_x=60, start_y=120, gap_x=150).layout(state)
+        states_out = []
+        for sid, st in state.states.items():
+            item = {
+                "id": sid,
+                "name": st.name,
+                "type": st.type,
+                "entry": st.entry_action,
+                "do": st.do_activity,
+                "exit": st.exit_action,
+                "description": st.description,
+            }
+            item.update(_bounds_dict(placements.get(sid)))
+            states_out.append(item)
+
+        tr_out = [
+            {
+                "source_id": tr.source_id,
+                "target_id": tr.target_id,
+                "trigger": tr.trigger_event,
+                "guard": tr.guard_condition,
+            }
+            for tr in state.transitions
+        ]
+
+        diagrams.append({
+            "type": "StateDiagram",
+            "name": state.diagram_names.get("StateDiagram", "State Machine Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "states": states_out,
+            "transitions": tr_out,
+            "notes": _collect_notes(state, set(state.states.keys()), placements),
+        })
+
+    # 5. Activity Diagram
+    if state.activity_nodes and (wanted is None or "activitydiagram" in wanted or "activity" in wanted):
+        placements = ActivityFlowLayout(start_x=350, start_y=60, gap_y=65).layout(state)
+        parts_out = []
+        for pid, part in state.activity_partitions.items():
+            item = {"id": pid, "name": part.name, "description": part.description}
+            item.update(_bounds_dict(placements.get(pid)))
+            parts_out.append(item)
+
+        nodes_out = []
+        for nid, node in state.activity_nodes.items():
+            item = {
+                "id": nid,
+                "name": node.name,
+                "type": node.type,
+                "partition_id": node.partition_id or "",
+                "description": node.description,
+            }
+            item.update(_bounds_dict(placements.get(nid)))
+            nodes_out.append(item)
+
+        flows_out = []
+        for fl in state.activity_flows:
+            src_node = state.find_activity_node(fl.source_id)
+            src_type = src_node.type if src_node else "Action"
+            raw_guard = getattr(fl, "guard", "") or getattr(fl, "guard_condition", "")
+            clean_name, clean_guard = sanitize_activity_flow(src_type, fl.type, fl.name, raw_guard)
+            flows_out.append({
+                "source_id": fl.source_id,
+                "target_id": fl.target_id,
+                "type": fl.type,
+                "name": clean_name,
+                "guard": clean_guard,
+            })
+
+        diagrams.append({
+            "type": "ActivityDiagram",
+            "name": state.diagram_names.get("ActivityDiagram", "Activity Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "partitions": parts_out,
+            "nodes": nodes_out,
+            "flows": flows_out,
+            "notes": _collect_notes(state, set(state.activity_nodes.keys()), placements),
+        })
+
+    # 6. Deployment Diagram
+    if state.deployment_nodes and (wanted is None or "deploymentdiagram" in wanted or "deployment" in wanted):
+        placements = DeploymentTopologyLayout(start_x=60, start_y=80, tier_gap_x=140, node_gap_y=70).layout(state)
+        nodes_out = []
+        for nid, node in state.deployment_nodes.items():
+            item = {
+                "id": nid,
+                "name": node.name,
+                "node_type": node.node_type,
+                "parent_id": node.parent_node_id or "",
+                "description": node.description,
+            }
+            item.update(_bounds_dict(placements.get(nid)))
+            nodes_out.append(item)
+
+        arts_out = []
+        for aid, art in state.deployment_artifacts.items():
+            item = {
+                "id": aid,
+                "name": art.name,
+                "file_name": art.file_name,
+                "host_id": art.deployed_on_node_id or "",
+                "description": art.description,
+            }
+            item.update(_bounds_dict(placements.get(aid)))
+            arts_out.append(item)
+
+        rels_out = []
+        for rel in state.deployment_relations:
+            clean_name, clean_proto = sanitize_deployment_relation(
+                rel.type, rel.name, getattr(rel, "protocol", "")
+            )
+            rels_out.append({
+                "source_id": rel.source_id,
+                "target_id": rel.target_id,
+                "type": rel.type,
+                "name": clean_name,
+                "protocol": clean_proto,
+            })
+
+        diagrams.append({
+            "type": "DeploymentDiagram",
+            "name": state.diagram_names.get("DeploymentDiagram", "Deployment Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "nodes": nodes_out,
+            "artifacts": arts_out,
+            "relations": rels_out,
+            "notes": _collect_notes(
+                state,
+                set(state.deployment_nodes.keys()) | set(state.deployment_artifacts.keys()),
+                placements,
+            ),
+        })
+
+    return {
+        "project_name": state.name,
+        "replace": replace,
+        "layout": layout,
+        "connector_style": connector_style,
+        "diagrams": diagrams,
+    }
+
+
+# ---------------------------------------------------------
+# Visual Paradigm Bridge HTTP Helpers
+# ---------------------------------------------------------
+
+def _http_json(
+    path: str,
+    method: str = "GET",
+    payload: Optional[dict[str, Any]] = None,
+    timeout: float = 10.0,
+) -> Optional[dict[str, Any]]:
+    url = f"{VP_BRIDGE_URL}{path}"
+    data_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json; charset=UTF-8"} if data_bytes is not None else {}
+    req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else {"success": True}
+    except Exception:
+        return None
+
+
+def check_vp_bridge() -> Optional[dict[str, Any]]:
+    """Ping Visual Paradigm Live Sync plugin and return capabilities."""
+    return _http_json("/health", method="GET", timeout=0.6)
+
+
+def render_in_visual_paradigm(
+    state: ProjectState,
+    diagram_types: Optional[list[str]] = None,
+    layout: str = "auto",
+    connector_style: str = "rectilinear",
+    replace: bool = True,
+) -> Optional[dict[str, Any]]:
+    """Send native OpenAPI render payload directly to Visual Paradigm (no XMI)."""
+    payload = build_native_render_payload(
+        state,
+        diagram_types=diagram_types,
+        layout=layout,
+        connector_style=connector_style,
+        replace=replace,
+    )
+    if not payload["diagrams"]:
+        return {"success": False, "error": "No diagram elements in project state."}
+    return _http_json("/render", method="POST", payload=payload, timeout=15.0)
+
+
+def layout_in_visual_paradigm(
+    diagram_name: Optional[str] = None,
+    layout: str = "auto",
+    connector_style: str = "rectilinear",
+) -> Optional[dict[str, Any]]:
+    """Trigger Visual Paradigm's built-in layout & orthogonal edge router on an open diagram."""
+    payload: dict[str, Any] = {
+        "layout": layout,
+        "connector_style": connector_style,
+    }
+    if diagram_name:
+        payload["diagram"] = diagram_name
+    return _http_json("/layout", method="POST", payload=payload, timeout=12.0)
+
+
+def inspect_vp_project(diagram_name: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Read live diagram list and shapes from the currently open Visual Paradigm project."""
+    q = f"?diagram={urllib.parse.quote(diagram_name)}" if diagram_name else ""
+    return _http_json(f"/project{q}", method="GET", timeout=5.0)
+
+
+def export_vp_image(
+    diagram_name: Optional[str] = None,
+    output_path: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Export an open diagram from Visual Paradigm to PNG."""
+    payload: dict[str, Any] = {}
+    if diagram_name:
+        payload["diagram"] = diagram_name
+    if output_path:
+        payload["file"] = output_path
+    return _http_json("/export_image", method="POST", payload=payload, timeout=10.0)
+
+
+def import_xmi_in_vp(filepath: str) -> Optional[dict[str, Any]]:
+    """Fallback: ask plugin to import an XMI 2.1 file."""
+    return _http_json(f"/import?file={urllib.parse.quote(filepath)}", method="POST", timeout=5.0)

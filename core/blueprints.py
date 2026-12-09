@@ -369,21 +369,25 @@ def get_state_diagram_blueprint() -> Dict[str, Any]:
     }
 
 
-def get_architecture_blueprint(diagram_type: str) -> Dict[str, Any]:
+def get_architecture_blueprint(diagram_type: str, domain: str = "enterprise") -> Dict[str, Any]:
     """Retrieve the canonical golden specification blueprint for the requested diagram type."""
-    norm = diagram_type.strip().lower().replace("_", "").replace(" ", "").replace("-", "")
+    norm = (diagram_type or "class").strip().lower().replace("_", "").replace(" ", "").replace("-", "")
     if "class" in norm:
-        return get_class_diagram_blueprint()
-    if "activity" in norm:
-        return get_activity_diagram_blueprint()
-    if "deploy" in norm:
-        return get_deployment_diagram_blueprint()
-    if "usecase" in norm or "uc" in norm:
-        return get_use_case_diagram_blueprint()
-    if "erd" in norm or "entity" in norm or "database" in norm:
-        return get_erd_diagram_blueprint()
-    if "state" in norm or "sm" in norm:
-        return get_state_diagram_blueprint()
+        bp = get_class_diagram_blueprint()
+    elif "activity" in norm:
+        bp = get_activity_diagram_blueprint()
+    elif "deploy" in norm:
+        bp = get_deployment_diagram_blueprint()
+    elif "usecase" in norm or "uc" in norm:
+        bp = get_use_case_diagram_blueprint()
+    elif "erd" in norm or "entity" in norm or "database" in norm:
+        bp = get_erd_diagram_blueprint()
+    elif "state" in norm or "sm" in norm:
+        bp = get_state_diagram_blueprint()
+    else:
+        bp = get_class_diagram_blueprint()
 
-    # Default to class diagram blueprint
-    return get_class_diagram_blueprint()
+    if domain and domain.strip() and domain.strip().lower() != "enterprise":
+        bp = dict(bp)
+        bp["domain"] = domain.strip()
+    return bp

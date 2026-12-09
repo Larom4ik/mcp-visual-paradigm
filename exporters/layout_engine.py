@@ -361,17 +361,24 @@ class HierarchicalClassLayout:
                     in_degree[rel.source_id] += 1
                     children_map[rel.target_id].append(rel.source_id)
 
-        # Level assignment (Longest path from roots)
+        # Level assignment (cycle-safe longest path from roots)
         levels: dict[str, int] = {}
         roots = [cid for cid, deg in in_degree.items() if deg == 0]
         if not roots:
             roots = list(class_ids)
 
         queue = [(cid, 0) for cid in roots]
-        for cid, lvl in queue:
-            levels[cid] = max(levels.get(cid, 0), lvl)
-            for child_id in children_map.get(cid, []):
-                queue.append((child_id, lvl + 1))
+        max_steps = max(len(class_ids) * len(class_ids) + 10, 64)
+        steps = 0
+        while queue and steps < max_steps:
+            cid, lvl = queue.pop(0)
+            steps += 1
+            if lvl > len(class_ids):
+                continue
+            if cid not in levels or lvl > levels[cid]:
+                levels[cid] = lvl
+                for child_id in children_map.get(cid, []):
+                    queue.append((child_id, lvl + 1))
 
         # Group by level
         level_groups: dict[int, list[str]] = {}
@@ -379,11 +386,25 @@ class HierarchicalClassLayout:
             lvl = levels.get(cid, 0)
             level_groups.setdefault(lvl, []).append(cid)
 
+        # Build undirected neighbor map for barycenter crossing reduction
+        neighbors: dict[str, list[str]] = {cid: [] for cid in class_ids}
+        for rel in state.class_relations:
+            if rel.source_id in class_ids and rel.target_id in class_ids:
+                neighbors[rel.source_id].append(rel.target_id)
+                neighbors[rel.target_id].append(rel.source_id)
+
         placements: dict[str, NodePlacement] = {}
         curr_y = base_y
+        prev_centers: dict[str, float] = {}
 
         for lvl in sorted(level_groups.keys()):
             cids_in_level = level_groups[lvl]
+            if prev_centers:
+                def _barycenter(cid: str) -> float:
+                    xs = [prev_centers[n] for n in neighbors.get(cid, []) if n in prev_centers]
+                    return (sum(xs) / len(xs)) if xs else 9999.0
+                cids_in_level = sorted(cids_in_level, key=_barycenter)
+
             curr_x = self.start_x
             max_level_h = 80
 
@@ -400,6 +421,7 @@ class HierarchicalClassLayout:
                     width=w,
                     height=h,
                 )
+                prev_centers[cid] = curr_x + w / 2.0
                 curr_x += w + self.gap_x
 
             curr_y += max_level_h + self.gap_y
@@ -687,79 +709,101 @@ class ERDClusterLayout:
 
 
 # ---------------------------------------------------------
-# 4. State Machine Diagram Layout (Horizontal Pipeline)
+# 4. State Machine Diagram Layout (Layered Branch-Aware Pipeline)
 # ---------------------------------------------------------
 
 class StateMachineFlowLayout:
-    """Arranges states horizontally along the lifecycle pipeline with loopback offsets."""
+    """Arranges states left-to-right by BFS distance from Initial, stacking parallel branches vertically."""
 
-    def __init__(self, start_x: int = 60, start_y: int = 150, gap_x: int = 150):
+    def __init__(self, start_x: int = 60, start_y: int = 120, gap_x: int = 150, gap_y: int = 90):
         self.start_x = start_x
         self.start_y = start_y
         self.gap_x = gap_x
+        self.gap_y = gap_y
+
+    @staticmethod
+    def _state_dim(st: StateNode) -> tuple[int, int]:
+        if st.type in ("Initial", "Final"):
+            return 28, 28
+        lines = [st.name]
+        if getattr(st, "entry_action", ""):
+            lines.append(f"entry / {st.entry_action}")
+        if getattr(st, "do_activity", ""):
+            lines.append(f"do / {st.do_activity}")
+        if getattr(st, "exit_action", ""):
+            lines.append(f"exit / {st.exit_action}")
+        max_len = max(len(line) for line in lines)
+        w = max(150, int(max_len * 8.5) + 36)
+        h = max(60, 42 + 20 * (len(lines) - 1))
+        return w, h
 
     def layout(self, state: ProjectState) -> dict[str, NodePlacement]:
         placements: dict[str, NodePlacement] = {}
         if not state.states:
             return placements
 
-        # Order: Initial -> intermediate states ordered by transition flow -> Final
         initial_states = [s for s in state.states.values() if s.type == "Initial"]
         final_states = [s for s in state.states.values() if s.type == "Final"]
-        normal_states = [s for s in state.states.values() if s.type not in ("Initial", "Final")]
 
-        # Sort intermediate states by transition chain
-        ordered_states: list[StateNode] = []
-        visited = set()
+        # Assign BFS column depth from Initial states
+        depth_map: dict[str, int] = {}
+        queue: list[tuple[str, int]] = [(s.id, 0) for s in initial_states]
+        for s in initial_states:
+            depth_map[s.id] = 0
 
-        curr_targets = [s.id for s in initial_states]
-        while curr_targets:
-            next_targets = []
-            for tid in curr_targets:
-                for tr in state.transitions:
-                    if tr.source_id == tid and tr.target_id not in visited:
-                        t_node = state.states.get(tr.target_id)
-                        if t_node and t_node.type not in ("Initial", "Final"):
-                            ordered_states.append(t_node)
-                            visited.add(t_node.id)
-                            next_targets.append(t_node.id)
-            curr_targets = next_targets
+        while queue:
+            sid, d = queue.pop(0)
+            for tr in state.transitions:
+                if tr.source_id == sid and tr.target_id in state.states and tr.target_id not in depth_map:
+                    depth_map[tr.target_id] = d + 1
+                    queue.append((tr.target_id, d + 1))
 
-        for s in normal_states:
-            if s.id not in visited:
-                ordered_states.append(s)
+        # Place unreached non-final states after reachable ones
+        max_non_final_d = max(
+            (d for sid, d in depth_map.items() if state.states[sid].type != "Final"),
+            default=0,
+        )
+        for s in state.states.values():
+            if s.id not in depth_map:
+                if s.type == "Final":
+                    depth_map[s.id] = max_non_final_d + 1
+                else:
+                    max_non_final_d += 1
+                    depth_map[s.id] = max_non_final_d
 
-        full_pipeline = initial_states + ordered_states + final_states
+        # Group by column depth
+        cols: dict[int, list[StateNode]] = {}
+        for sid, d in depth_map.items():
+            cols.setdefault(d, []).append(state.states[sid])
+
+        # Compute max column height to vertically center single-node columns
+        col_heights: dict[int, int] = {}
+        for d, nodes in cols.items():
+            dims = [self._state_dim(n) for n in nodes]
+            col_heights[d] = sum(h for _, h in dims) + max(0, len(nodes) - 1) * self.gap_y
+        max_total_h = max(col_heights.values(), default=80)
+
         curr_x = self.start_x
+        for d in sorted(cols.keys()):
+            nodes = cols[d]
+            col_w = 0
+            start_col_y = self.start_y + max(0, (max_total_h - col_heights[d]) // 2)
+            curr_y = start_col_y
 
-        for st in full_pipeline:
-            if st.type in ("Initial", "Final"):
-                w = 28
-                h = 28
-            else:
-                lines = [st.name]
-                if getattr(st, "entry_action", ""):
-                    lines.append(f"entry / {st.entry_action}")
-                if getattr(st, "do_activity", ""):
-                    lines.append(f"do / {st.do_activity}")
-                if getattr(st, "exit_action", ""):
-                    lines.append(f"exit / {st.exit_action}")
-                max_len = max(len(line) for line in lines)
-                w = max(150, int(max_len * 8.5) + 36)
-                behavior_count = len(lines) - 1
-                h = max(60, 42 + 20 * behavior_count)
+            for st in nodes:
+                w, h = self._state_dim(st)
+                col_w = max(col_w, w)
+                placements[st.id] = NodePlacement(
+                    node_id=st.id,
+                    shape_id=f"shape_{st.id}",
+                    x=curr_x,
+                    y=curr_y,
+                    width=w,
+                    height=h,
+                )
+                curr_y += h + self.gap_y
 
-            y_offset = (60 - h) // 2
-
-            placements[st.id] = NodePlacement(
-                node_id=st.id,
-                shape_id=f"shape_{st.id}",
-                x=curr_x,
-                y=self.start_y + y_offset,
-                width=w,
-                height=h,
-            )
-            curr_x += w + self.gap_x
+            curr_x += col_w + self.gap_x
 
         return placements
 
@@ -769,80 +813,30 @@ class StateMachineFlowLayout:
 # ---------------------------------------------------------
 
 class ActivityFlowLayout:
-    """Calculates top-to-bottom DAG execution flow with Decision/Fork branching and Swimlanes."""
+    """Calculates top-to-bottom DAG execution flow with Decision/Fork branching and Flow-Aligned Swimlanes."""
 
-    def __init__(self, start_x: int = 350, start_y: int = 60, gap_y: int = 60, col_gap_x: int = 80) -> None:
+    def __init__(self, start_x: int = 350, start_y: int = 60, gap_y: int = 65, col_gap_x: int = 80) -> None:
         self.start_x = start_x
         self.start_y = start_y
         self.gap_y = gap_y
         self.col_gap_x = col_gap_x
 
-    def layout(self, state: "ProjectState") -> dict[str, NodePlacement]:
-        placements: dict[str, NodePlacement] = {}
-        if not state.activity_nodes:
-            return placements
-
-        # Check if partitions (swimlanes) are defined
-        if state.activity_partitions:
-            lane_x = self.start_x
-            lane_width = 320
-            header_h = 36
-
-            for part_id, part in state.activity_partitions.items():
-                lane_nodes = [
-                    state.activity_nodes[nid]
-                    for nid in part.activity_node_ids
-                    if nid in state.activity_nodes
-                ]
-                for n in state.activity_nodes.values():
-                    if n.partition_id == part_id and n not in lane_nodes:
-                        lane_nodes.append(n)
-
-                curr_y = self.start_y + header_h + 30
-                for node in lane_nodes:
-                    w, h = self._calculate_node_dimension(node)
-                    x = lane_x + (lane_width - w) // 2
-                    placements[node.id] = NodePlacement(
-                        node_id=node.id,
-                        shape_id=f"shape_{node.id}",
-                        x=x,
-                        y=curr_y,
-                        width=w,
-                        height=h,
-                        parent_shape_id=f"shape_{part_id}",
-                    )
-                    curr_y += h + self.gap_y
-
-                total_lane_h = max(400, curr_y - self.start_y + 40)
-                placements[part_id] = NodePlacement(
-                    node_id=part_id,
-                    shape_id=f"shape_{part_id}",
-                    x=lane_x,
-                    y=self.start_y,
-                    width=lane_width,
-                    height=total_lane_h,
-                )
-                lane_x += lane_width + 15
-            return placements
-
-        # Single pipeline / directed graph flow
+    def _compute_depths(self, state: "ProjectState") -> dict[str, int]:
         initial_nodes = [n for n in state.activity_nodes.values() if n.type == "Initial"]
         final_nodes = [n for n in state.activity_nodes.values() if n.type in ("Final", "FlowFinal")]
         intermediate_nodes = [n for n in state.activity_nodes.values() if n.type not in ("Initial", "Final", "FlowFinal")]
 
-        # Topological depth assignment
-        depth_map: dict[str, int] = {}
-        for init in initial_nodes:
-            depth_map[init.id] = 0
-
+        depth_map: dict[str, int] = {init.id: 0 for init in initial_nodes}
+        # Cycle-safe longest-path relaxation (capped at len(nodes))
+        max_depth_cap = max(len(state.activity_nodes), 1)
         changed = True
         iterations = 0
-        while changed and iterations < 50:
+        while changed and iterations < max_depth_cap:
             changed = False
             iterations += 1
             for flow in state.activity_flows:
-                if flow.source_id in depth_map:
-                    new_depth = depth_map[flow.source_id] + 1
+                if flow.source_id in depth_map and flow.target_id in state.activity_nodes:
+                    new_depth = min(depth_map[flow.source_id] + 1, max_depth_cap)
                     if flow.target_id not in depth_map or depth_map[flow.target_id] < new_depth:
                         depth_map[flow.target_id] = new_depth
                         changed = True
@@ -851,11 +845,102 @@ class ActivityFlowLayout:
             if node.id not in depth_map:
                 depth_map[node.id] = 1
 
-        max_depth = max(depth_map.values(), default=0)
+        max_depth = max((d for nid, d in depth_map.items() if state.activity_nodes[nid].type not in ("Final", "FlowFinal")), default=0)
         for f in final_nodes:
-            if f.id not in depth_map or depth_map[f.id] <= max_depth:
+            if f.id not in depth_map:
                 depth_map[f.id] = max_depth + 1
+        return depth_map
 
+    def layout(self, state: "ProjectState") -> dict[str, NodePlacement]:
+        placements: dict[str, NodePlacement] = {}
+        if not state.activity_nodes:
+            return placements
+
+        depth_map = self._compute_depths(state)
+
+        # Check if partitions (swimlanes) are defined
+        if state.activity_partitions:
+            lane_order = list(state.activity_partitions.keys())
+            first_part_id = lane_order[0]
+            header_h = 40
+
+            # Map every node to a lane (unassigned nodes fall back to first lane so none are lost)
+            node_to_lane: dict[str, str] = {}
+            for pid, part in state.activity_partitions.items():
+                for nid in part.activity_node_ids:
+                    if nid in state.activity_nodes:
+                        node_to_lane[nid] = pid
+            for nid, node in state.activity_nodes.items():
+                if nid not in node_to_lane:
+                    if node.partition_id and node.partition_id in state.activity_partitions:
+                        node_to_lane[nid] = node.partition_id
+                    else:
+                        node_to_lane[nid] = first_part_id
+
+            # Group nodes by (depth, lane) to handle parallel nodes in the same lane/depth
+            cells: dict[tuple[int, str], list[ActivityNode]] = {}
+            for nid, node in state.activity_nodes.items():
+                d = depth_map.get(nid, 0)
+                lid = node_to_lane[nid]
+                cells.setdefault((d, lid), []).append(node)
+
+            # Calculate dynamic width for each lane based on widest row inside that lane
+            lane_widths: dict[str, int] = {}
+            for lid in lane_order:
+                max_row_w = 260
+                for (d, c_lid), c_nodes in cells.items():
+                    if c_lid != lid:
+                        continue
+                    row_w = sum(self._calculate_node_dimension(n)[0] for n in c_nodes) + max(0, len(c_nodes) - 1) * 30 + 60
+                    max_row_w = max(max_row_w, row_w)
+                lane_widths[lid] = max_row_w
+
+            # Compute X origin of each lane
+            lane_x_map: dict[str, int] = {}
+            curr_lane_x = 60
+            for lid in lane_order:
+                lane_x_map[lid] = curr_lane_x
+                curr_lane_x += lane_widths[lid]
+
+            # Compute Y position of each topological depth row across ALL lanes
+            all_depths = sorted({depth_map.get(nid, 0) for nid in state.activity_nodes})
+            curr_y = self.start_y + header_h + 30
+            for d in all_depths:
+                row_max_h = 30
+                for lid in lane_order:
+                    c_nodes = cells.get((d, lid), [])
+                    if not c_nodes:
+                        continue
+                    total_w = sum(self._calculate_node_dimension(n)[0] for n in c_nodes) + max(0, len(c_nodes) - 1) * 30
+                    nx = lane_x_map[lid] + (lane_widths[lid] - total_w) // 2
+                    for node in c_nodes:
+                        w, h = self._calculate_node_dimension(node)
+                        row_max_h = max(row_max_h, h)
+                        placements[node.id] = NodePlacement(
+                            node_id=node.id,
+                            shape_id=f"shape_{node.id}",
+                            x=nx,
+                            y=curr_y,
+                            width=w,
+                            height=h,
+                            parent_shape_id=f"shape_{lid}",
+                        )
+                        nx += w + 30
+                curr_y += row_max_h + self.gap_y
+
+            total_lane_h = max(420, curr_y - self.start_y + 30)
+            for lid in lane_order:
+                placements[lid] = NodePlacement(
+                    node_id=lid,
+                    shape_id=f"shape_{lid}",
+                    x=lane_x_map[lid],
+                    y=self.start_y,
+                    width=lane_widths[lid],
+                    height=total_lane_h,
+                )
+            return placements
+
+        # Single pipeline / directed graph flow (no swimlanes)
         layers: dict[int, list[ActivityNode]] = {}
         for nid, depth in depth_map.items():
             node = state.activity_nodes.get(nid)
@@ -889,9 +974,7 @@ class ActivityFlowLayout:
         return placements
 
     def _calculate_node_dimension(self, node: ActivityNode) -> tuple[int, int]:
-        if node.type == "Initial":
-            return 24, 24
-        elif node.type in ("Final", "FlowFinal"):
+        if node.type in ("Initial", "Final", "FlowFinal"):
             return 24, 24
         elif node.type in ("Decision", "Merge"):
             return 40, 40
@@ -907,33 +990,102 @@ class ActivityFlowLayout:
 # ---------------------------------------------------------
 
 class DeploymentTopologyLayout:
-    """Calculates tiered layout for nodes, devices, and deployed artifacts in a Deployment Diagram."""
+    """Calculates tiered layout for nodes, nested execution environments, and deployed artifacts."""
 
-    def __init__(self, start_x: int = 60, start_y: int = 80, tier_gap_x: int = 120, node_gap_y: int = 60) -> None:
+    def __init__(self, start_x: int = 60, start_y: int = 80, tier_gap_x: int = 140, node_gap_y: int = 70) -> None:
         self.start_x = start_x
         self.start_y = start_y
         self.tier_gap_x = tier_gap_x
         self.node_gap_y = node_gap_y
+
+    def _layout_node_subtree(
+        self,
+        node: DeployNode,
+        state: "ProjectState",
+        child_nodes_map: dict[str, list[DeployNode]],
+    ) -> tuple[dict[str, NodePlacement], int, int]:
+        """Recursively lay out a deployment node with its nested child nodes and artifacts (relative to 0,0)."""
+        local: dict[str, NodePlacement] = {}
+        pad_x = 24
+        header_h = 52
+        gap_y = 14
+
+        node_artifacts = [
+            art for art in state.deployment_artifacts.values()
+            if art.deployed_on_node_id == node.id or art.id in node.deployed_artifact_ids
+        ]
+        child_nodes = child_nodes_map.get(node.id, [])
+
+        inner_w = max(240, int(len(node.name) * 9) + 48)
+        curr_y = header_h
+
+        # 1. Direct artifacts on this node
+        for art in node_artifacts:
+            aw = max(180, int(len(art.name) * 8.5) + 32)
+            ah = 42
+            inner_w = max(inner_w, aw + 2 * pad_x)
+            local[art.id] = NodePlacement(
+                node_id=art.id,
+                shape_id=f"shape_{art.id}",
+                x=pad_x,
+                y=curr_y,
+                width=aw,
+                height=ah,
+                parent_shape_id=f"shape_{node.id}",
+            )
+            curr_y += ah + gap_y
+
+        # 2. Nested child nodes (e.g. ExecutionEnvironment inside physical Node)
+        for child in child_nodes:
+            c_local, cw, ch = self._layout_node_subtree(child, state, child_nodes_map)
+            inner_w = max(inner_w, cw + 2 * pad_x)
+            for cid, cp in c_local.items():
+                cp.x += pad_x
+                cp.y += curr_y
+                if cid == child.id:
+                    cp.parent_shape_id = f"shape_{node.id}"
+                local[cid] = cp
+            curr_y += ch + gap_y
+
+        # Center direct artifacts horizontally inside final node width
+        for art in node_artifacts:
+            if art.id in local:
+                local[art.id].x = (inner_w - local[art.id].width) // 2
+
+        total_h = max(120, curr_y + 18)
+        local[node.id] = NodePlacement(
+            node_id=node.id,
+            shape_id=f"shape_{node.id}",
+            x=0,
+            y=0,
+            width=inner_w,
+            height=total_h,
+            parent_shape_id=f"shape_{node.parent_node_id}" if node.parent_node_id else None,
+        )
+        return local, inner_w, total_h
 
     def layout(self, state: "ProjectState") -> dict[str, NodePlacement]:
         placements: dict[str, NodePlacement] = {}
         if not state.deployment_nodes:
             return placements
 
-        # Categorize nodes into 4 architectural tiers:
-        # 0: Client / Edge
-        # 1: Reverse Proxy / Gateway
-        # 2: Application / Services
-        # 3: Database / Storage
-        tiers: dict[int, list[DeployNode]] = {0: [], 1: [], 2: [], 3: []}
-
+        child_nodes_map: dict[str, list[DeployNode]] = {}
+        root_nodes: list[DeployNode] = []
         for node in state.deployment_nodes.values():
+            if node.parent_node_id and node.parent_node_id in state.deployment_nodes and node.parent_node_id != node.id:
+                child_nodes_map.setdefault(node.parent_node_id, []).append(node)
+            else:
+                root_nodes.append(node)
+
+        # Categorize root nodes into 4 architectural tiers
+        tiers: dict[int, list[DeployNode]] = {0: [], 1: [], 2: [], 3: []}
+        for node in root_nodes:
             name_lower = node.name.lower()
-            if any(k in name_lower for k in ("client", "browser", "mobile", "frontend", "desktop", "user pc")):
+            if node.node_type == "Device" or any(k in name_lower for k in ("client", "browser", "mobile", "frontend", "desktop", "user pc", "workstation")):
                 tiers[0].append(node)
-            elif any(k in name_lower for k in ("gateway", "proxy", "nginx", "balancer", "ingress", "edge", "router")):
+            elif any(k in name_lower for k in ("gateway", "proxy", "nginx", "balancer", "ingress", "edge", "router", "cdn")):
                 tiers[1].append(node)
-            elif any(k in name_lower for k in ("db", "database", "postgres", "sql", "mysql", "redis", "mongo", "storage", "s3", "kafka")):
+            elif any(k in name_lower for k in ("db", "database", "postgres", "sql", "mysql", "redis", "mongo", "storage", "s3", "kafka", "rabbit", "cache")):
                 tiers[3].append(node)
             else:
                 tiers[2].append(node)
@@ -944,50 +1096,16 @@ class DeploymentTopologyLayout:
         for tier_idx in active_tiers:
             nodes_in_tier = tiers[tier_idx]
             curr_y = self.start_y
-            max_tier_w = 320
+            max_tier_w = 280
 
             for node in nodes_in_tier:
-                # Find artifacts deployed on this node
-                node_artifacts = [
-                    art for art in state.deployment_artifacts.values()
-                    if art.deployed_on_node_id == node.id or art.id in node.deployed_artifact_ids
-                ]
-
-                node_w = max(300, max((len(a.name) * 8 + 40 for a in node_artifacts), default=280))
-                if len(node.name) * 9 > node_w:
-                    node_w = int(len(node.name) * 9) + 40
-
-                node_h = max(200, 90 + len(node_artifacts) * 55)
-
-                placements[node.id] = NodePlacement(
-                    node_id=node.id,
-                    shape_id=f"shape_{node.id}",
-                    x=curr_x,
-                    y=curr_y,
-                    width=node_w,
-                    height=node_h,
-                )
-
-                # Place deployed artifacts visually inside the node
-                art_y = curr_y + 55
-                for art in node_artifacts:
-                    art_w = max(180, int(len(art.name) * 8.5) + 30)
-                    art_h = 42
-                    art_x = curr_x + (node_w - art_w) // 2
-                    placements[art.id] = NodePlacement(
-                        node_id=art.id,
-                        shape_id=f"shape_{art.id}",
-                        x=art_x,
-                        y=art_y,
-                        width=art_w,
-                        height=art_h,
-                        parent_shape_id=f"shape_{node.id}",
-                    )
-                    art_y += art_h + 12
-
-                curr_y += node_h + self.node_gap_y
-                if node_w > max_tier_w:
-                    max_tier_w = node_w
+                sub_placements, nw, nh = self._layout_node_subtree(node, state, child_nodes_map)
+                for nid, p in sub_placements.items():
+                    p.x += curr_x
+                    p.y += curr_y
+                    placements[nid] = p
+                curr_y += nh + self.node_gap_y
+                max_tier_w = max(max_tier_w, nw)
 
             curr_x += max_tier_w + self.tier_gap_x
 
@@ -995,11 +1113,94 @@ class DeploymentTopologyLayout:
 
 
 # ---------------------------------------------------------
-# Waypoint & Edge Routing Engine
+# Waypoint & Orthogonal Edge Routing Engine
 # ---------------------------------------------------------
 
 class WaypointRoutingEngine:
-    """Calculates clean connection boundary points and loopback offsets for connectors."""
+    """Calculates clean orthogonal (rectilinear) multi-point routes with port distribution."""
+
+    @staticmethod
+    def _port_offset(length: int, port_index: int, port_count: int) -> int:
+        if port_count <= 1:
+            return length // 2
+        # Spread ports cleanly between 20% and 80% of the side length
+        margin = max(14, int(length * 0.2))
+        usable = max(1, length - 2 * margin)
+        return margin + int(round(usable * port_index / float(port_count - 1)))
+
+    @staticmethod
+    def calculate_orthogonal_route(
+        src: NodePlacement,
+        tgt: NodePlacement,
+        is_loopback: bool = False,
+        src_port: tuple[int, int] = (0, 1),
+        tgt_port: tuple[int, int] = (0, 1),
+        channel_offset: int = 0,
+    ) -> list[tuple[int, int]]:
+        """Compute clean orthogonal (rectilinear) polyline waypoints [(x,y), ...]."""
+        s_idx, s_cnt = src_port
+        t_idx, t_cnt = tgt_port
+
+        # Self-loop or explicit loopback: route cleanly over the top
+        if is_loopback or src.node_id == tgt.node_id:
+            arc_y = min(src.y, tgt.y) - 42 - abs(channel_offset) * 18
+            sx = src.x + WaypointRoutingEngine._port_offset(src.width, s_idx, s_cnt)
+            tx = tgt.x + WaypointRoutingEngine._port_offset(tgt.width, t_idx, t_cnt)
+            if src.node_id == tgt.node_id:
+                sx = src.x + int(src.width * 0.35)
+                tx = src.x + int(src.width * 0.70)
+            return [(sx, src.y), (sx, arc_y), (tx, arc_y), (tx, tgt.y)]
+
+        # Left-to-right flow
+        if tgt.x >= src.x + src.width:
+            sy = src.y + WaypointRoutingEngine._port_offset(src.height, s_idx, s_cnt)
+            ty = tgt.y + WaypointRoutingEngine._port_offset(tgt.height, t_idx, t_cnt)
+            sx = src.x + src.width
+            tx = tgt.x
+            if abs(sy - ty) <= 4:
+                return [(sx, sy), (tx, ty)]
+            mid_x = (sx + tx) // 2 + channel_offset * 14
+            mid_x = max(sx + 14, min(tx - 14, mid_x))
+            return [(sx, sy), (mid_x, sy), (mid_x, ty), (tx, ty)]
+
+        # Right-to-left flow
+        if src.x >= tgt.x + tgt.width:
+            sy = src.y + WaypointRoutingEngine._port_offset(src.height, s_idx, s_cnt)
+            ty = tgt.y + WaypointRoutingEngine._port_offset(tgt.height, t_idx, t_cnt)
+            sx = src.x
+            tx = tgt.x + tgt.width
+            if abs(sy - ty) <= 4:
+                return [(sx, sy), (tx, ty)]
+            mid_x = (sx + tx) // 2 + channel_offset * 14
+            mid_x = max(tx + 14, min(sx - 14, mid_x))
+            return [(sx, sy), (mid_x, sy), (mid_x, ty), (tx, ty)]
+
+        # Bottom-to-top flow (e.g. Generalization)
+        if src.y >= tgt.y + tgt.height:
+            sx = src.x + WaypointRoutingEngine._port_offset(src.width, s_idx, s_cnt)
+            tx = tgt.x + WaypointRoutingEngine._port_offset(tgt.width, t_idx, t_cnt)
+            sy = src.y
+            ty = tgt.y + tgt.height
+            if abs(sx - tx) <= 4:
+                return [(sx, sy), (tx, ty)]
+            mid_y = (sy + ty) // 2 + channel_offset * 14
+            mid_y = max(ty + 14, min(sy - 14, mid_y))
+            return [(sx, sy), (sx, mid_y), (tx, mid_y), (tx, ty)]
+
+        # Top-to-bottom flow
+        if tgt.y >= src.y + src.height:
+            sx = src.x + WaypointRoutingEngine._port_offset(src.width, s_idx, s_cnt)
+            tx = tgt.x + WaypointRoutingEngine._port_offset(tgt.width, t_idx, t_cnt)
+            sy = src.y + src.height
+            ty = tgt.y
+            if abs(sx - tx) <= 4:
+                return [(sx, sy), (tx, ty)]
+            mid_y = (sy + ty) // 2 + channel_offset * 14
+            mid_y = max(sy + 14, min(ty - 14, mid_y))
+            return [(sx, sy), (sx, mid_y), (tx, mid_y), (tx, ty)]
+
+        # Overlapping/nested fallback: L-bend from right edge to top/bottom
+        return [(src.center_x, src.center_y), (tgt.center_x, src.center_y), (tgt.center_x, tgt.center_y)]
 
     @staticmethod
     def calculate_waypoints(
@@ -1007,36 +1208,6 @@ class WaypointRoutingEngine:
         tgt: NodePlacement,
         is_loopback: bool = False,
     ) -> tuple[tuple[int, int], tuple[int, int]]:
-        """Calculate start and end boundary connection points between two shapes."""
-        # Loopback transition: route over the top
-        if is_loopback:
-            wp1 = (src.center_x, src.y)
-            wp2 = (tgt.center_x, tgt.y)
-            return wp1, wp2
-
-        # Horizontal alignment (left-to-right flow)
-        if tgt.x >= src.x + src.width:
-            wp1 = (src.x + src.width, src.center_y)
-            wp2 = (tgt.x, tgt.center_y)
-            return wp1, wp2
-
-        # Right-to-left flow
-        if src.x >= tgt.x + tgt.width:
-            wp1 = (src.x, src.center_y)
-            wp2 = (tgt.x + tgt.width, tgt.center_y)
-            return wp1, wp2
-
-        # Vertical alignment (bottom-to-top, e.g. Generalization)
-        if src.y >= tgt.y + tgt.height:
-            wp1 = (src.center_x, src.y)
-            wp2 = (tgt.center_x, tgt.y + tgt.height)
-            return wp1, wp2
-
-        # Top-to-bottom
-        if tgt.y >= src.y + src.height:
-            wp1 = (src.center_x, src.y + src.height)
-            wp2 = (tgt.center_x, tgt.y)
-            return wp1, wp2
-
-        # Default fallback
-        return (src.center_x, src.center_y), (tgt.center_x, tgt.center_y)
+        """Backwards-compatible 2-endpoint helper returning (start, end)."""
+        pts = WaypointRoutingEngine.calculate_orthogonal_route(src, tgt, is_loopback=is_loopback)
+        return pts[0], pts[-1]
