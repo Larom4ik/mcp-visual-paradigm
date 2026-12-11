@@ -136,6 +136,7 @@ public final class NativeDiagramRenderer {
                 info.put("type", dType);
                 IDiagramElement[] elems = diag.toDiagramElementArray();
                 info.put("elements", elems != null ? elems.length : 0);
+                info.put("audit", auditDiagramGeometry(diag));
                 createdDiagrams.add(info);
             }
         }
@@ -184,11 +185,13 @@ public final class NativeDiagramRenderer {
         response.put("diagram", target.getName());
         response.put("layout", layoutMode);
         response.put("connector_style", connectorStyle);
+        response.put("audit", auditDiagramGeometry(target));
         return response;
     }
 
     /**
-     * Inspect currently open Visual Paradigm project and return compact inventory.
+     * Inspect currently open Visual Paradigm project with deep model metadata
+     * (columns, attributes, methods, connectors, bounds) and geometry audit.
      */
     public static Map<String, Object> inspectProject(String filterDiagramName) {
         Map<String, Object> response = new LinkedHashMap<String, Object>();
@@ -216,29 +219,195 @@ public final class NativeDiagramRenderer {
                 dInfo.put("type", d.getType());
 
                 List<Map<String, Object>> shapes = new ArrayList<Map<String, Object>>();
+                List<Map<String, Object>> connectors = new ArrayList<Map<String, Object>>();
                 IDiagramElement[] elems = d.toDiagramElementArray();
-                int connCount = 0;
                 if (elems != null) {
                     for (IDiagramElement el : elems) {
                         if (el instanceof IConnectorUIModel) {
-                            connCount++;
+                            IConnectorUIModel conn = (IConnectorUIModel) el;
+                            IModelElement me = conn.getMetaModelElement();
+                            IDiagramElement fromEl = conn.getFromShape();
+                            IDiagramElement toEl = conn.getToShape();
+                            String fromName = (fromEl != null && fromEl.getMetaModelElement() != null && fromEl.getMetaModelElement().getName() != null)
+                                    ? fromEl.getMetaModelElement().getName() : "";
+                            String toName = (toEl != null && toEl.getMetaModelElement() != null && toEl.getMetaModelElement().getName() != null)
+                                    ? toEl.getMetaModelElement().getName() : "";
+                            Map<String, Object> cInfo = new LinkedHashMap<String, Object>();
+                            cInfo.put("type", conn.getShapeType() != null ? conn.getShapeType() : "Connector");
+                            cInfo.put("from", fromName);
+                            cInfo.put("to", toName);
+                            cInfo.put("name", (me != null && me.getName() != null) ? me.getName() : "");
+                            connectors.add(cInfo);
                         } else if (el instanceof IShapeUIModel) {
-                            IModelElement me = el.getMetaModelElement();
+                            IShapeUIModel sh = (IShapeUIModel) el;
+                            IModelElement me = sh.getMetaModelElement();
                             Map<String, Object> sInfo = new LinkedHashMap<String, Object>();
-                            sInfo.put("type", el.getShapeType());
+                            sInfo.put("type", sh.getShapeType());
                             sInfo.put("name", (me != null && me.getName() != null) ? me.getName() : "");
+                            sInfo.put("x", Integer.valueOf(sh.getX()));
+                            sInfo.put("y", Integer.valueOf(sh.getY()));
+                            sInfo.put("w", Integer.valueOf(sh.getWidth()));
+                            sInfo.put("h", Integer.valueOf(sh.getHeight()));
+
+                            IDiagramElement par = sh.getParent();
+                            if (par != null && par.getMetaModelElement() != null && par.getMetaModelElement().getName() != null) {
+                                sInfo.put("parent", par.getMetaModelElement().getName());
+                            }
+
+                            // Deep inspection for ERD tables
+                            if (me instanceof IDBTable) {
+                                IDBTable tbl = (IDBTable) me;
+                                List<Map<String, Object>> colsOut = new ArrayList<Map<String, Object>>();
+                                IDBColumn[] cols = tbl.toDBColumnArray();
+                                if (cols != null) {
+                                    for (IDBColumn col : cols) {
+                                        Map<String, Object> cMap = new LinkedHashMap<String, Object>();
+                                        cMap.put("name", col.getName() != null ? col.getName() : "");
+                                        String tText = "";
+                                        try { tText = col.getTypeInText(); } catch (Throwable ignored) {}
+                                        if (tText == null || tText.isEmpty()) {
+                                            tText = col.getTypeName() != null ? col.getTypeName() : "";
+                                        }
+                                        cMap.put("type", tText);
+                                        cMap.put("is_pk", Boolean.valueOf(col.isPrimaryKey()));
+                                        cMap.put("is_fk", Boolean.valueOf(col.foreignKeyConstraintCount() > 0));
+                                        cMap.put("is_unique", Boolean.valueOf(col.isUnique()));
+                                        cMap.put("is_nullable", Boolean.valueOf(col.isNullable()));
+                                        colsOut.add(cMap);
+                                    }
+                                }
+                                sInfo.put("columns", colsOut);
+                            }
+
+                            // Deep inspection for UML classes/interfaces
+                            if (me instanceof IClass) {
+                                IClass cls = (IClass) me;
+                                sInfo.put("is_abstract", Boolean.valueOf(cls.isAbstract()));
+                                List<Map<String, Object>> attrsOut = new ArrayList<Map<String, Object>>();
+                                IAttribute[] attrs = cls.toAttributeArray();
+                                if (attrs != null) {
+                                    for (IAttribute a : attrs) {
+                                        Map<String, Object> aMap = new LinkedHashMap<String, Object>();
+                                        aMap.put("name", a.getName() != null ? a.getName() : "");
+                                        aMap.put("type", a.getTypeAsString() != null ? a.getTypeAsString() : "");
+                                        aMap.put("visibility", a.getVisibility() != null ? a.getVisibility() : "public");
+                                        attrsOut.add(aMap);
+                                    }
+                                }
+                                sInfo.put("attributes", attrsOut);
+
+                                List<Map<String, Object>> opsOut = new ArrayList<Map<String, Object>>();
+                                IOperation[] ops = cls.toOperationArray();
+                                if (ops != null) {
+                                    for (IOperation op : ops) {
+                                        Map<String, Object> oMap = new LinkedHashMap<String, Object>();
+                                        oMap.put("name", op.getName() != null ? op.getName() : "");
+                                        oMap.put("return_type", op.getReturnTypeAsString() != null ? op.getReturnTypeAsString() : "void");
+                                        opsOut.add(oMap);
+                                    }
+                                }
+                                sInfo.put("methods", opsOut);
+                            }
+
                             shapes.add(sInfo);
                         }
                     }
                 }
                 dInfo.put("shape_count", shapes.size());
-                dInfo.put("connector_count", connCount);
+                dInfo.put("connector_count", connectors.size());
                 dInfo.put("shapes", shapes);
+                dInfo.put("connectors", connectors);
+                dInfo.put("audit", auditDiagramGeometry(d));
                 diagList.add(dInfo);
             }
         }
         response.put("diagrams", diagList);
         return response;
+    }
+
+    /**
+     * Fast structural geometry audit (like Playwright accessibility snapshot):
+     * detects sibling overlaps and children escaping parent containers without requiring PNG vision tokens.
+     */
+    private static Map<String, Object> auditDiagramGeometry(IDiagramUIModel diagram) {
+        Map<String, Object> audit = new LinkedHashMap<String, Object>();
+        List<IShapeUIModel> shapes = new ArrayList<IShapeUIModel>();
+        IDiagramElement[] elems = (diagram != null) ? diagram.toDiagramElementArray() : null;
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE;
+
+        if (elems != null) {
+            for (IDiagramElement el : elems) {
+                if (el instanceof IShapeUIModel) {
+                    IShapeUIModel s = (IShapeUIModel) el;
+                    if (s.getWidth() > 0 && s.getHeight() > 0) {
+                        shapes.add(s);
+                        minX = Math.min(minX, s.getX());
+                        minY = Math.min(minY, s.getY());
+                        maxX = Math.max(maxX, s.getX() + s.getWidth());
+                        maxY = Math.max(maxY, s.getY() + s.getHeight());
+                    }
+                }
+            }
+        }
+
+        List<String> overlapPairs = new ArrayList<String>();
+        List<String> escapedChildren = new ArrayList<String>();
+        java.util.Set<IDiagramElement> containers = new java.util.HashSet<IDiagramElement>();
+        for (IShapeUIModel s : shapes) {
+            if (s.getParent() != null) {
+                containers.add(s.getParent());
+            }
+        }
+
+        for (int i = 0; i < shapes.size(); i++) {
+            IShapeUIModel a = shapes.get(i);
+            IDiagramElement pa = a.getParent();
+            // Check if child escapes its parent container
+            if (pa instanceof IShapeUIModel) {
+                IShapeUIModel p = (IShapeUIModel) pa;
+                int tol = 8;
+                if (a.getX() < p.getX() - tol || a.getY() < p.getY() - tol
+                        || (a.getX() + a.getWidth()) > (p.getX() + p.getWidth() + tol)
+                        || (a.getY() + a.getHeight()) > (p.getY() + p.getHeight() + tol)) {
+                    String an = shapeDisplayName(a);
+                    if (!an.isEmpty() && escapedChildren.size() < 8) {
+                        escapedChildren.add(an);
+                    }
+                }
+            }
+            // Check sibling overlaps (same parent, neither is an ancestor of the other)
+            for (int j = i + 1; j < shapes.size(); j++) {
+                IShapeUIModel b = shapes.get(j);
+                if (pa != b.getParent()) continue;
+                int ox = Math.min(a.getX() + a.getWidth(), b.getX() + b.getWidth()) - Math.max(a.getX(), b.getX());
+                int oy = Math.min(a.getY() + a.getHeight(), b.getY() + b.getHeight()) - Math.max(a.getY(), b.getY());
+                if (ox > 4 && oy > 4) {
+                    if (overlapPairs.size() < 8) {
+                        overlapPairs.add(shapeDisplayName(a) + " <-> " + shapeDisplayName(b));
+                    }
+                }
+            }
+        }
+
+        int totalW = (maxX > minX) ? (maxX - minX) : 0;
+        int totalH = (maxY > minY) ? (maxY - minY) : 0;
+        audit.put("overlaps", Integer.valueOf(overlapPairs.size()));
+        if (!overlapPairs.isEmpty()) audit.put("overlap_pairs", overlapPairs);
+        audit.put("out_of_parent", Integer.valueOf(escapedChildren.size()));
+        if (!escapedChildren.isEmpty()) audit.put("out_of_parent_names", escapedChildren);
+        audit.put("bounds", totalW + "x" + totalH);
+        audit.put("ok", Boolean.valueOf(overlapPairs.isEmpty() && escapedChildren.isEmpty()));
+        return audit;
+    }
+
+    private static String shapeDisplayName(IShapeUIModel s) {
+        if (s == null) return "";
+        IModelElement m = s.getMetaModelElement();
+        if (m != null && m.getName() != null && !m.getName().trim().isEmpty()) {
+            return m.getName().trim();
+        }
+        return s.getShapeType() != null ? s.getShapeType() : "Shape";
     }
 
     private static IDiagramUIModel findDiagram(ApplicationManager app, String name) {
