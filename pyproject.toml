@@ -47,7 +47,25 @@ Issues = "https://github.com/Larom4ik/mcp-visual-paradigm/issues"
 [project.scripts]
 mcp-visual-paradigm = "cli:cli_main"
 
+[tool.hatch.build.targets.sdist]
+ignore-vcs = true
+only-include = [
+    "main.py",
+    "cli.py",
+    "README.md",
+    "LICENSE",
+    "pyproject.toml",
+    "requirements.txt",
+    "core",
+    "exporters",
+    "mcp_tools",
+    "plugin/plugin.xml",
+    "plugin/lib/mcp-plugin.jar",
+    "plugin/icons",
+]
+
 [tool.hatch.build.targets.wheel]
+ignore-vcs = true
 only-include = [
     "main.py",
     "cli.py",

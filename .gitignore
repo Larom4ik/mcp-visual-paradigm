@@ -5,6 +5,7 @@ __pycache__/
 venv/
 *.xmi
 *.png
+!plugin/icons/*.png
 *.vpp
 .idea/
 .vscode/
