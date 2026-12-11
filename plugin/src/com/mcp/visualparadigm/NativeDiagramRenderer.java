@@ -7,9 +7,12 @@ import com.vp.plugin.diagram.IDiagramElement;
 import com.vp.plugin.diagram.IDiagramTypeConstants;
 import com.vp.plugin.diagram.IDiagramUIModel;
 import com.vp.plugin.diagram.IInteractionDiagramUIModel;
+import com.vp.plugin.diagram.IShapeTypeConstants;
 import com.vp.plugin.diagram.IShapeUIModel;
 import com.vp.plugin.diagram.LayoutOption;
 import com.vp.plugin.diagram.connector.IAssociationUIModel;
+import com.vp.plugin.diagram.shape.IClassUIModel;
+import com.vp.plugin.diagram.shape.IComponentInterfaceUIModel;
 import com.vp.plugin.diagram.shape.ISystemUIModel;
 import com.vp.plugin.model.IActivation;
 import com.vp.plugin.model.IActivity;
@@ -655,7 +658,7 @@ public final class NativeDiagramRenderer {
         }
 
         // Re-fit package container bounds tightly around fitted child classes (deepest first)
-        refitContainers(packages, classes, shapeById, "package_id", 32, 20, 18);
+        refitContainers(packages, classes, shapeById, "package_id", 34, 26, 20);
         fixContainerZOrder(shapeById, parentById);
 
         // 3. Relations
@@ -1563,22 +1566,21 @@ public final class NativeDiagramRenderer {
 
         boolean hasNesting = false;
         Map<String, IModelElement> compModels = new LinkedHashMap<String, IModelElement>();
+        java.util.Set<String> interfaceIds = new java.util.HashSet<String>();
 
-        // Pass 1: create models
+        // Pass 1: create non-interface models (Component Interfaces are created natively via SHAPE_TYPE_COMPONENT_INTERFACE in Pass 3)
         for (Map<String, Object> c : components) {
             String id = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
             String name = SimpleJson.str(c, "name", "Component");
             String cType = SimpleJson.str(c, "component_type", "Component");
             String stereo = SimpleJson.str(c, "stereotype", "");
 
-            IModelElement model;
             if ("Interface".equalsIgnoreCase(cType)) {
-                // On ComponentDiagram, IClass + stereotype "Interface" renders reliably across VP 14-18+
-                IClass iface = factory.createClass();
-                iface.setName(name);
-                iface.addStereotype("Interface");
-                model = iface;
-            } else if ("Package".equalsIgnoreCase(cType)) {
+                interfaceIds.add(id);
+                continue;
+            }
+            IModelElement model;
+            if ("Package".equalsIgnoreCase(cType)) {
                 IPackage pkg = createUniquePackage(factory, name);
                 model = pkg;
             } else {
@@ -1616,6 +1618,49 @@ public final class NativeDiagramRenderer {
         List<Map<String, Object>> leafSpecs = new ArrayList<Map<String, Object>>();
         for (Map<String, Object> c : components) {
             String id = SimpleJson.str(c, "id", SimpleJson.str(c, "name", ""));
+            String name = SimpleJson.str(c, "name", "Component");
+            boolean isIface = interfaceIds.contains(id);
+
+            if (isIface) {
+                IDiagramElement rawElem = null;
+                try {
+                    rawElem = dm.createDiagramElement(diagram, IShapeTypeConstants.SHAPE_TYPE_COMPONENT_INTERFACE);
+                } catch (Throwable ignored) {}
+                if (!(rawElem instanceof IShapeUIModel)) {
+                    // Fallback to IClass + Interface stereotype
+                    IClass fallbackIface = factory.createClass();
+                    fallbackIface.setName(name);
+                    fallbackIface.addStereotype("Interface");
+                    rawElem = dm.createDiagramElement(diagram, fallbackIface);
+                }
+                if (!(rawElem instanceof IShapeUIModel)) continue;
+                IShapeUIModel shape = (IShapeUIModel) rawElem;
+                IModelElement ifaceModel = shape.getMetaModelElement();
+                if (ifaceModel != null) {
+                    setUniqueModelName(ifaceModel, name);
+                    setDoc(ifaceModel, SimpleJson.str(c, "description", ""));
+                    compModels.put(id, ifaceModel);
+                    modelById.put(id, ifaceModel);
+                }
+                try {
+                    if (shape instanceof IComponentInterfaceUIModel) {
+                        ((IComponentInterfaceUIModel) shape).setDisplayOption(IComponentInterfaceUIModel.DO_INTERFACE);
+                    } else if (shape instanceof IClassUIModel) {
+                        ((IClassUIModel) shape).setInterfaceBall(true);
+                    }
+                } catch (Throwable ignored) {}
+                int ix = SimpleJson.num(c, "x", 80);
+                int iy = SimpleJson.num(c, "y", 180);
+                shape.setBounds(ix, iy, 22, 22);
+                try {
+                    shape.setRequestResetCaption(true);
+                    shape.setRequestResetCaptionSize(true);
+                } catch (Throwable ignored) {}
+                leafSpecs.add(c);
+                shapeById.put(id, shape);
+                continue;
+            }
+
             IModelElement m = compModels.get(id);
             IDiagramElement rawElem = (m != null) ? dm.createDiagramElement(diagram, m) : null;
             if (!(rawElem instanceof IShapeUIModel)) {
@@ -1648,11 +1693,14 @@ public final class NativeDiagramRenderer {
             }
         }
         if (!containerSpecs.isEmpty()) {
-            refitContainers(containerSpecs, leafSpecs, shapeById, "parent_id", 36, 20, 18);
+            refitContainers(containerSpecs, leafSpecs, shapeById, "parent_id", 48, 22, 18);
             fixContainerZOrder(shapeById, parentById);
         }
 
         // Pass 5: relations
+        // - Usage (<<use>>) to a Component Interface turns the circle into a half-circle Socket "(" (Required Interface)
+        // - Dependency (..>) to a Component Interface draws a dashed arrow into the Socket without reverting it to a full ball
+        // - Realization (..|>) draws a full Provided Interface Ball "O"
         for (Map<String, Object> r : relations) {
             String srcId = SimpleJson.str(r, "source_id", "");
             String tgtId = SimpleJson.str(r, "target_id", "");
@@ -1664,6 +1712,8 @@ public final class NativeDiagramRenderer {
             IShapeUIModel srcS = shapeById.get(srcId);
             IShapeUIModel tgtS = shapeById.get(tgtId);
             if (srcM == null || tgtM == null || srcS == null || tgtS == null) continue;
+
+            boolean targetIsIface = interfaceIds.contains(tgtId);
 
             if ("Realization".equalsIgnoreCase(rType)) {
                 IRealization real = factory.createRealization();
@@ -1677,7 +1727,8 @@ public final class NativeDiagramRenderer {
                 usage.setTo(tgtM);
                 if (!rName.isEmpty()) usage.setName(rName);
                 IDiagramElement conn = dm.createConnector(diagram, usage, srcS, tgtS, null);
-                styleConnector(conn, connStyle, rName.isEmpty() ? "<<use>>" : rName, false);
+                String lbl = targetIsIface ? rName : (rName.isEmpty() ? "<<use>>" : rName);
+                styleConnector(conn, connStyle, lbl, false);
             } else if ("Association".equalsIgnoreCase(rType)) {
                 IAssociation assoc = factory.createAssociation();
                 assoc.setFrom(srcM);
@@ -1928,6 +1979,31 @@ public final class NativeDiagramRenderer {
             shape.setRequestFitSize(true);
             shape.fitSize();
         } catch (Throwable ignored) {}
+    }
+
+    private static void setUniqueModelName(IModelElement elem, String name) {
+        if (elem == null || name == null || name.isEmpty()) return;
+        elem.setName(name);
+        if (!name.equals(elem.getName())) {
+            try {
+                IProject proj = ApplicationManager.instance().getProjectManager().getProject();
+                if (proj != null) {
+                    IModelElement[] existing = proj.toModelElementArray(elem.getModelType());
+                    if (existing != null) {
+                        for (IModelElement el : existing) {
+                            if (el != elem && name.equals(el.getName()) && el.getParent() == null) {
+                                IDiagramElement[] views = el.getDiagramElements();
+                                if (views == null || views.length == 0) {
+                                    el.delete();
+                                    elem.setName(name);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
     }
 
     private static IPackage createUniquePackage(IModelElementFactory factory, String name) {

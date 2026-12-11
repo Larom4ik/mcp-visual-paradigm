@@ -1162,8 +1162,9 @@ class ComponentArchitectureLayout:
         kids = children_map.get(comp.id, [])
         if not kids:
             if comp.component_type == "Interface":
-                w = max(120, int(len(comp.name) * 6.6) + 28)
-                h = 44
+                # Native UML Ball / Socket lollipop interface (24x24 circle/semicircle)
+                w = 24
+                h = 24
             else:
                 w = max(140, int(len(comp.name) * 6.8) + 40)
                 h = 54
@@ -1178,8 +1179,8 @@ class ComponentArchitectureLayout:
             )
             return local, w, h
 
-        pad_x = 20
-        header_h = 46
+        pad_x = 22
+        header_h = 58 if comp.component_type != "Package" else 46
         gap_x = 28
         gap_y = 20
 
@@ -1301,19 +1302,28 @@ class ComponentArchitectureLayout:
         for r in roots:
             cols.setdefault(depth.get(r.id, 0), []).append(r)
 
+        col_subtrees: dict[int, list[tuple[dict[str, NodePlacement], int, int]]] = {}
+        col_heights: dict[int, int] = {}
+        col_widths: dict[int, int] = {}
+        for col_idx in sorted(cols.keys()):
+            entries = [self._layout_subtree(comp, children_map) for comp in cols[col_idx]]
+            col_subtrees[col_idx] = entries
+            col_heights[col_idx] = sum(ch for _, _, ch in entries) + max(0, len(entries) - 1) * self.row_gap_y
+            is_iface_only = all(c.component_type == "Interface" for c in cols[col_idx])
+            col_widths[col_idx] = max([cw for _, cw, _ in entries] + [40 if is_iface_only else 180])
+
+        max_total_h = max(col_heights.values(), default=200)
         curr_x = self.start_x
         for col_idx in sorted(cols.keys()):
-            curr_y = self.start_y
-            max_col_w = 180
-            for comp in cols[col_idx]:
-                sub_p, cw, ch = self._layout_subtree(comp, children_map)
+            curr_y = self.start_y + max(0, (max_total_h - col_heights[col_idx]) // 2)
+            for sub_p, cw, ch in col_subtrees[col_idx]:
+                x_off = curr_x + (col_widths[col_idx] - cw) // 2
                 for nid, p in sub_p.items():
-                    p.x += curr_x
+                    p.x += x_off
                     p.y += curr_y
                     placements[nid] = p
                 curr_y += ch + self.row_gap_y
-                max_col_w = max(max_col_w, cw)
-            curr_x += max_col_w + self.col_gap_x
+            curr_x += col_widths[col_idx] + self.col_gap_x
 
         return placements
 
