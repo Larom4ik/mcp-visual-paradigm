@@ -1,14 +1,16 @@
-"""Token-efficient MCP tools for Visual Paradigm architecture modeling.
+"""Token-efficient MCP tools, resources, and prompts for Visual Paradigm modeling.
 
-Exposes 7 focused tools (~80% lower schema token footprint than granular tools):
-  1. read_requirements  - read .docx/.md/.txt/.json specifications natively
-  2. build_diagram      - build any of 6 diagram types (or batch) using compact DSL or dicts,
-                          rendering natively via VP OpenAPI (or XMI fallback when offline)
-  3. patch_diagram      - apply batch incremental edits (add/update/remove elements & relations)
-  4. layout_diagram     - trigger Visual Paradigm's native auto-layout & orthogonal edge routing
-  5. inspect_project    - compact inventory of in-memory model and/or live open VP diagrams
-  6. export_diagram     - live OpenAPI sync, standalone XMI 2.1 file, or on-demand PNG export
-  7. get_blueprint      - compact golden reference example for any diagram type
+Exposes 9 focused tools + 3 MCP Resources + 4 MCP Prompts:
+  Tools:
+    1. read_requirements  - read .docx/.md/.txt/.json specs as Markdown
+    2. build_diagram      - build any of 8 UML/ERD diagram types (or batch) in 1 call
+    3. patch_diagram      - apply batch incremental edits to the current model
+    4. layout_diagram     - trigger VP native auto-layout & orthogonal routing
+    5. inspect_project    - compact or deep bidirectional inspection of memory / live VP
+    6. export_diagram     - live OpenAPI sync, standalone XMI 2.1, or PNG export
+    7. get_blueprint      - canonical reference example for any diagram type
+    8. scan_codebase      - zero-token local parser (Python/C#/TS/Prisma/SQL -> VP diagram)
+    9. project_memory     - persistent Architecture Knowledge Graph & User Style Memory
 """
 
 import json
@@ -16,7 +18,9 @@ import os
 from typing import Any, Optional
 
 from core.blueprints import get_architecture_blueprint as _get_blueprint_dict
+from core.code_scanner import scan_codebase_to_spec
 from core.doc_reader import RequirementsDocReader
+from core.memory import ArchitectureKnowledgeGraph, StyleMemory
 from core.dsl_parser import (
     parse_activity_flow,
     parse_activity_node,
@@ -717,8 +721,27 @@ def _sync_or_export(
             replace=True,
         )
         if res and res.get("success"):
-            rendered = ", ".join(f"{d['name']} ({d['elements']} elems)" for d in res.get("diagrams", []))
-            messages.append(f"Live Sync (Native OpenAPI + Auto-Layout): {rendered}")
+            rendered_parts = []
+            audit_parts = []
+            for d in res.get("diagrams", []):
+                rendered_parts.append(f"{d['name']} ({d['elements']} elems)")
+                aud = d.get("audit")
+                if isinstance(aud, dict):
+                    ov = aud.get("overlaps", 0)
+                    oop = aud.get("out_of_parent", 0)
+                    bnds = aud.get("bounds", "")
+                    if ov == 0 and oop == 0:
+                        audit_parts.append(f"{d['name']}: OK ({bnds})")
+                    else:
+                        detail = []
+                        if ov:
+                            detail.append(f"overlaps={ov} {aud.get('overlap_pairs', [])[:3]}")
+                        if oop:
+                            detail.append(f"out_of_parent={oop} {aud.get('out_of_parent_names', [])[:3]}")
+                        audit_parts.append(f"{d['name']}: WARN {', '.join(detail)}")
+            messages.append(f"Live Sync (Native OpenAPI + Auto-Layout): {', '.join(rendered_parts)}")
+            if audit_parts:
+                messages.append("Geometry Audit: " + " | ".join(audit_parts))
             return "\n".join(messages)
         err = res.get("error", "unknown error") if res else "connection failed"
         messages.append(f"Live Sync warning ({err}); falling back to XMI.")
@@ -740,11 +763,53 @@ def _sync_or_export(
 
 
 # ---------------------------------------------------------
-# 7 Public MCP Tools
+# Shared Memory Singletons
+# ---------------------------------------------------------
+
+style_memory = StyleMemory()
+arch_graph = ArchitectureKnowledgeGraph()
+
+DSL_GUIDE_TEXT = """# MCP Visual Paradigm — Compact 1-Line DSL Reference
+
+Pass these shorthands directly inside `build_diagram(diagram_type, spec)`:
+
+- **class**:
+  packages: ["Client", {"name": "pages", "parent": "Client"}]
+  classes: [{name, package, is_interface, is_abstract, attributes: ["- id: UUID"], methods: ["+ run(x: int): void"]}]
+  relations: ["Order *-- 1..* OrderItem", "Cart o-- 0..* Item", "Sub --|> Base", "Impl ..|> IFace", "A ..> B <<use>>"]
+- **erd**:
+  entities: [{name: "orders", columns: ["id: int4 PK", "user_id: int4 FK NOT NULL", "total: numeric(15, 2) NOT NULL", "code: varchar(50) UNIQUE"]}]
+  relations: ["users 1:N orders"]
+- **use_case**:
+  actors: ["Accountant"], use_cases: ["PayDividends"], system_boundary: {name: "System", use_cases: [...]}
+  relations: ["Accountant -- PayDividends", "PayDividends ..> Audit <<include>>", "Filter ..> PayDividends <<extend: Filter data>>", "SubUC --|> BaseUC"]
+- **state**:
+  states: ["Init [initial]", "Active", "Main @Active (entry: load)", "Done [final]"]
+  transitions: ["Init -> Active : login [valid]"]
+- **activity**:
+  partitions: ["User", "API"], nodes: ["Start [initial] @User", "Valid? [decision] @API", "End [final] @User"]
+  flows: ["Valid? -> End [yes]"]
+- **deployment**:
+  nodes: ["Client PC [device]", "App Server [device]", ".NET 8 [env] @App Server"]
+  artifacts: ["index.html @Client PC", "api.dll @.NET 8"]
+  paths: ["Client PC -- App Server : HTTPS (Port 443)"]
+- **component**:
+  components: ["Web [package]", "api @Web", "REST API [interface]", "Backend [package]", "Controllers @Backend"]
+  relations: ["api ..> REST API : HTTPS/JSON", "Controllers ..|> REST API", "api ..> models <<use>>"]
+- **sequence**:
+  lifelines: ["User [actor]", "LoginPage", "AuthController"]
+  messages: ["User -> LoginPage : submit()", "AuthController --> LoginPage : JWT"]
+  fragments: [{operator: "alt", operands: [{guard: "[ok]", messages: [...]}]}]
+- **notes** (any diagram): ["Comment"] or [{text: "...", attached_to: "AuthController"}]
+"""
+
+
+# ---------------------------------------------------------
+# 9 Focused MCP Tools (Lean Schemas)
 # ---------------------------------------------------------
 
 def read_requirements(filepath: str) -> str:
-    """Read a technical specification file (.docx, .txt, .md, .json) natively as Markdown."""
+    """Read a specification file (.docx, .md, .txt, .json) as Markdown."""
     try:
         content = RequirementsDocReader.read_document(filepath)
         return f"Read '{filepath}' ({len(content)} chars):\n\n{content}"
@@ -758,30 +823,18 @@ def build_diagram(
     mode: str = "append",
     diagram_name: str = "",
     layout: str = "auto",
-    connector_style: str = "rectilinear",
+    connector_style: str = "",
     export_path: str = "",
 ) -> str:
-    """Build a complete UML or ERD diagram in one call and render natively in Visual Paradigm.
-
-    Args:
-        diagram_type: 'class', 'erd', 'use_case', 'state', 'activity', 'deployment', or 'batch'.
-        spec: Diagram specification dict. Supports compact 1-line strings OR dicts:
-            - class: packages, classes[{name, package, is_interface, is_abstract, attributes:["- id: UUID"], methods:["+ run(x: int): void"]}], relations:["Order *-- 1..* OrderItem", "Admin --|> User"]
-            - erd: entities[{name, columns:["id: uuid PK", "user_id: uuid FK NOT NULL", "email: varchar(255) UNIQUE"]}], relations:["users 1:N orders"]
-            - use_case: actors:["Customer"], use_cases:["PlaceOrder"], system_boundary:{name, use_cases}, relations:["Customer -- PlaceOrder", "PlaceOrder ..> Login <<include>>"]
-            - state: states:["Initial [initial]", "Draft", "Paid (entry: lock)", "Done [final]"], transitions:["Draft -> Paid : pay [ok]"]
-            - activity: partitions:["User", "API"], nodes:["Start [initial] @User", "Check [decision] @API", "End [final] @User"], flows:["Check -> End [valid]"]
-            - deployment: nodes:["Client [device]", "AppServer", "Docker [env] @AppServer"], artifacts:["api.jar @Docker"], paths:["Client -- AppServer : HTTPS (443)"]
-            - notes: ["Comment"] or [{text, attached_to}]
-        mode: 'append' (keep other diagrams) or 'replace' (reset project first).
-        diagram_name: Optional tab title in Visual Paradigm.
-        layout: 'auto', 'hierarchical', 'orthogonal', 'tree', 'organic', 'route_only', or 'none'.
-        connector_style: 'rectilinear' (default), 'round_rectilinear', 'oblique', or 'curved'.
-        export_path: Optional .xmi output path (also saves XMI alongside Live Sync).
-    """
+    """Build a UML/ERD diagram ('class','erd','use_case','state','activity','deployment','component','sequence','batch') in one call using compact DSL (see vp://dsl-guide) and render natively in VP."""
     try:
         if not isinstance(spec, dict):
             return "ERROR: 'spec' must be a dict."
+
+        # Apply saved user style defaults when not explicitly overridden
+        prof = style_memory.load()
+        eff_layout = layout if layout and layout != "auto" else prof.get("layout_mode", "auto")
+        eff_conn = connector_style or prof.get("connector_style", "rectilinear")
 
         canonical = _norm_diagram_type(diagram_type)
         proj_name = spec.get("project_name") or state.name or "ArchitectureProject"
@@ -822,10 +875,14 @@ def build_diagram(
         _populate_notes(spec)
 
         lint_report = ArchitectureLinter(state).lint(auto_fix=True)
+        g_stats = arch_graph.sync_from_state(state, action_note=f"build {canonical}")
         target_types = None if canonical == "Batch" else [canonical]
-        sync_msg = _sync_or_export(target_types, layout=layout, connector_style=connector_style, export_path=export_path)
+        sync_msg = _sync_or_export(target_types, layout=eff_layout, connector_style=eff_conn, export_path=export_path)
 
-        out = [f"OK [{canonical}] Project='{state.name}'", sync_msg]
+        out = [
+            f"OK [{canonical}] Project='{state.name}' | Graph(nodes={g_stats['nodes']}, cross_links={g_stats['cross_links']})",
+            sync_msg,
+        ]
         if lint_report.fixed_count or lint_report.error_count:
             out.append(f"Linter: errors={lint_report.error_count}, warnings={lint_report.warning_count}, auto_fixed={lint_report.fixed_count}")
         if warnings:
@@ -839,25 +896,12 @@ def patch_diagram(
     ops: list[dict[str, Any]],
     sync: bool = True,
     layout: str = "auto",
-    connector_style: str = "rectilinear",
+    connector_style: str = "",
 ) -> str:
-    """Apply incremental edits to the current project model in one batch call.
-
-    Args:
-        ops: List of operation dicts, e.g.:
-            - {"op": "add_attribute", "class": "User", "attribute": "- phone: string"}
-            - {"op": "add_method", "class": "User", "method": "+ resetPassword(): void"}
-            - {"op": "add_column", "entity": "users", "column": "phone: varchar(32)"}
-            - {"op": "add_relation", "diagram": "class|erd|use_case|state|activity|deployment", "relation": "..."}
-            - {"op": "add_note", "text": "...", "target": "User"}
-            - {"op": "set_doc", "element": "User", "documentation": "..."}
-            - {"op": "remove", "element": "LegacyClass"}
-            - {"op": "clear", "project_name": "NewProject"}
-        sync: Re-render updated diagram(s) in Visual Paradigm immediately.
-        layout: Layout mode for re-render.
-        connector_style: Connector routing style.
-    """
+    """Apply incremental edits in one batch call: op in {add_attribute, add_method, add_column, add_relation, add_note, set_doc, remove, clear}."""
     try:
+        prof = style_memory.load()
+        eff_conn = connector_style or prof.get("connector_style", "rectilinear")
         applied: list[str] = []
         warnings: list[str] = []
         touched: set[str] = set()
@@ -905,6 +949,7 @@ def patch_diagram(
                                 name=c["name"],
                                 type=c.get("type", "varchar"),
                                 length=c.get("length"),
+                                scale=c.get("scale"),
                                 is_pk=is_pk,
                                 is_fk=bool(c.get("is_fk", False)),
                                 is_unique=False if is_pk else bool(c.get("is_unique", False)),
@@ -956,6 +1001,7 @@ def patch_diagram(
                         (state.activity_partitions, "ActivityDiagram"),
                         (state.deployment_nodes, "DeploymentDiagram"),
                         (state.deployment_artifacts, "DeploymentDiagram"),
+                        (state.components, "ComponentDiagram"),
                         (state.notes, "ClassDiagram"),
                     ):
                         if nid in coll:
@@ -964,11 +1010,13 @@ def patch_diagram(
                     state.relations = [r for r in state.relations if r.source_id != nid and r.target_id != nid]
                     applied.append(f"-removed {getattr(node, 'name', ref)}")
 
+        if applied:
+            arch_graph.sync_from_state(state, action_note=f"patch ({len(applied)} ops)")
         res_lines = [f"Applied {len(applied)} patch op(s): {', '.join(applied)}"]
         if warnings:
             res_lines.append("Warnings: " + "; ".join(warnings))
         if sync and applied:
-            res_lines.append(_sync_or_export(list(touched) if touched else None, layout=layout, connector_style=connector_style))
+            res_lines.append(_sync_or_export(list(touched) if touched else None, layout=layout, connector_style=eff_conn))
         return "\n".join(res_lines)
     except Exception as e:
         return f"ERROR: {e}"
@@ -979,60 +1027,73 @@ def layout_diagram(
     layout: str = "auto",
     connector_style: str = "rectilinear",
 ) -> str:
-    """Re-layout an open diagram in Visual Paradigm and route connectors cleanly.
-
-    Args:
-        diagram_name: Target diagram name (empty = active diagram).
-        layout: 'auto', 'hierarchical', 'orthogonal', 'tree', 'organic', or 'route_only'.
-        connector_style: 'rectilinear', 'round_rectilinear', 'oblique', or 'curved'.
-    """
+    """Re-layout an open VP diagram ('auto','hierarchical','orthogonal','tree','organic','route_only') and return geometry audit."""
     res = layout_in_visual_paradigm(diagram_name=diagram_name or None, layout=layout, connector_style=connector_style)
     if not res:
         return "ERROR: Visual Paradigm Live Sync server is not reachable at http://127.0.0.1:19842."
     if res.get("success"):
-        return f"OK: Laid out '{res.get('diagram', 'active diagram')}' (layout={layout}, connectors={connector_style})."
+        aud = res.get("audit") or {}
+        aud_str = f" | audit: overlaps={aud.get('overlaps', 0)}, out_of_parent={aud.get('out_of_parent', 0)}, bounds={aud.get('bounds', '')}" if aud else ""
+        return f"OK: Laid out '{res.get('diagram', 'active diagram')}' (layout={layout}, connectors={connector_style}){aud_str}"
     return f"ERROR: {res.get('error', 'Layout failed')}"
 
 
-def inspect_project(source: str = "auto", diagram_name: str = "") -> str:
-    """Return a compact summary of the project model and/or live diagrams open in Visual Paradigm.
-
-    Args:
-        source: 'auto' (both if VP connected), 'memory', or 'vp'.
-        diagram_name: Optional diagram name filter for VP live inspection.
-    """
+def inspect_project(source: str = "auto", diagram_name: str = "", detailed: bool = False) -> str:
+    """Inspect in-memory model and/or live open VP diagrams. Set detailed=True (or pass diagram_name) for columns, attributes, methods, connectors, and geometry audit."""
     lines: list[str] = []
     src = (source or "auto").strip().lower()
+    show_deep = detailed or bool(diagram_name.strip())
 
     if src in ("auto", "memory"):
         lines.append(
             f"[Memory] Project='{state.name}' | "
             f"Classes={len(state.classes)} (Pkgs={len(state.packages)}, Rels={len(state.class_relations)}) | "
             f"ERD={len(state.entities)} (FKs={len(state.er_relations)}) | "
-            f"UC={len(state.actors)} actors/{len(state.use_cases)} cases | "
-            f"States={len(state.states)} | Activity={len(state.activity_nodes)} | Deploy={len(state.deployment_nodes)} | Components={len(state.components)}"
+            f"UC={len(state.actors)}/{len(state.use_cases)} | "
+            f"States={len(state.states)} | Activity={len(state.activity_nodes)} | Deploy={len(state.deployment_nodes)} | Comp={len(state.components)}"
         )
         if state.classes:
             lines.append("  Classes: " + ", ".join(c.name for c in state.classes.values()))
         if state.entities:
             lines.append("  Tables: " + ", ".join(f"{e.name}({len(e.columns)})" for e in state.entities.values()))
-        if state.use_cases:
-            lines.append("  UseCases: " + ", ".join(u.name for u in state.use_cases.values()))
-        if state.states:
-            lines.append("  States: " + ", ".join(s.name for s in state.states.values()))
-        if state.activity_nodes:
-            lines.append("  Activity: " + ", ".join(n.name for n in state.activity_nodes.values()))
-        if state.deployment_nodes:
-            lines.append("  Deploy: " + ", ".join(n.name for n in state.deployment_nodes.values()))
 
     if src in ("auto", "vp"):
         vp_data = inspect_vp_project(diagram_name=diagram_name or None)
         if vp_data and vp_data.get("success"):
-            lines.append(f"[Visual Paradigm Live] Project='{vp_data.get('project')}' ({len(vp_data.get('diagrams', []))} diagrams):")
+            lines.append(f"[VP Live] Project='{vp_data.get('project')}' ({len(vp_data.get('diagrams', []))} diagrams):")
             for d in vp_data.get("diagrams", []):
-                shape_names = [s["name"] for s in d.get("shapes", []) if s.get("name")]
-                preview = ", ".join(shape_names[:15]) + ("..." if len(shape_names) > 15 else "")
-                lines.append(f"  - {d['name']} [{d['type']}]: {d['shape_count']} shapes, {d['connector_count']} connectors ({preview})")
+                aud = d.get("audit") or {}
+                aud_tag = f" | overlaps={aud.get('overlaps', 0)} out_of_parent={aud.get('out_of_parent', 0)}" if aud else ""
+                lines.append(f"  - {d['name']} [{d['type']}]: {d['shape_count']} shapes, {d['connector_count']} conns{aud_tag}")
+                if show_deep:
+                    for s in d.get("shapes", [])[:40]:
+                        sname = s.get("name", "")
+                        stype = s.get("type", "")
+                        par = f" @{s['parent']}" if s.get("parent") else ""
+                        if s.get("columns"):
+                            cols = ", ".join(
+                                f"{c['name']}:{c.get('type','')}"
+                                + (" PK" if c.get("is_pk") else "")
+                                + (" FK" if c.get("is_fk") else "")
+                                + (" UQ" if c.get("is_unique") else "")
+                                for c in s["columns"]
+                            )
+                            lines.append(f"      [{stype}] {sname}{par} ({cols})")
+                        elif s.get("attributes") or s.get("methods"):
+                            mems = [f"{a['name']}:{a.get('type','')}" for a in s.get("attributes", [])] + [
+                                f"{m['name']}():{m.get('return_type','void')}" for m in s.get("methods", [])
+                            ]
+                            lines.append(f"      [{stype}] {sname}{par} ({', '.join(mems[:12])})")
+                        elif sname:
+                            lines.append(f"      [{stype}] {sname}{par}")
+                    for c in d.get("connectors", [])[:35]:
+                        lbl = f" : {c['name']}" if c.get("name") else ""
+                        lines.append(f"      -- {c.get('from','')} -[{c.get('type','')}]-> {c.get('to','')}{lbl}")
+                else:
+                    shape_names = [s["name"] for s in d.get("shapes", []) if s.get("name")]
+                    preview = ", ".join(shape_names[:15]) + ("..." if len(shape_names) > 15 else "")
+                    if preview:
+                        lines.append(f"      ({preview})")
         elif src == "vp":
             lines.append("Visual Paradigm Live Sync not reachable at http://127.0.0.1:19842.")
 
@@ -1046,15 +1107,7 @@ def export_diagram(
     layout: str = "auto",
     connector_style: str = "rectilinear",
 ) -> str:
-    """Export or sync diagrams in Visual Paradigm.
-
-    Args:
-        format: 'live' (native OpenAPI render in VP), 'xmi' (standalone XMI 2.1 file), or 'png' (image from VP).
-        diagram_name: Optional diagram name (used for 'png' or filtering).
-        filepath: Destination file path for 'xmi' or 'png'.
-        layout: Layout mode when format='live'.
-        connector_style: Connector style when format='live'.
-    """
+    """Export or sync diagrams: format='live' (VP native render), 'xmi' (standalone XMI 2.1), or 'png' (VP image)."""
     fmt = (format or "live").strip().lower()
     if fmt == "live":
         return _sync_or_export(None, layout=layout, connector_style=connector_style)
@@ -1076,13 +1129,83 @@ def export_diagram(
 
 
 def get_blueprint(diagram_type: str, domain: str = "enterprise") -> str:
-    """Return a compact reference example for 'class', 'erd', 'use_case', 'state', 'activity', or 'deployment'."""
+    """Return a canonical reference spec for any diagram type."""
     bp = _get_blueprint_dict(diagram_type, domain=domain)
     return json.dumps(bp, ensure_ascii=False, indent=2)
 
 
+def scan_codebase(
+    path: str,
+    diagram_type: str = "class",
+    diagram_name: str = "",
+    mode: str = "append",
+    max_files: int = 60,
+) -> str:
+    """Reverse-engineer a local codebase folder/file (Python, C#, TypeScript, Prisma, SQL) into a 'class', 'erd', or 'component' diagram in VP with near-zero LLM tokens."""
+    try:
+        spec, stats = scan_codebase_to_spec(path, diagram_type=diagram_type, max_files=max_files)
+        dname = diagram_name or f"{spec.get('project_name', 'Codebase')} ({diagram_type.upper()})"
+        res = build_diagram(diagram_type=diagram_type, spec=spec, mode=mode, diagram_name=dname)
+        return f"Scanned '{path}' {stats}\n{res}"
+    except Exception as e:
+        return f"ERROR: {e}"
+
+
+def project_memory(
+    action: str = "summary",
+    target: str = "",
+    data: Optional[dict[str, Any]] = None,
+    scope: str = "global",
+) -> str:
+    """Manage persistent Architecture Knowledge Graph and User Style Memory.
+    action: 'summary' | 'query' | 'impact' | 'set_style' | 'learn_style' | 'sync_vp' | 'clear'.
+    """
+    act = (action or "summary").strip().lower()
+    if act == "summary":
+        return style_memory.to_compact_text() + "\n\n" + arch_graph.to_compact_summary()
+    if act == "query":
+        hits = arch_graph.query(keyword=target)
+        if not hits:
+            return f"No graph nodes matching '{target}'."
+        lines = [f"Matched {len(hits)} node(s):"]
+        for n in hits[:20]:
+            mems = ", ".join(n.get("members", [])[:8])
+            lines.append(f"  - [{n['kind']}] {n['name']} (diagrams={n['diagrams']})" + (f" :: {mems}" if mems else ""))
+        return "\n".join(lines)
+    if act == "impact":
+        res = arch_graph.impact_analysis(target)
+        if not res["matched"]:
+            return f"Entity '{target}' not found in Architecture Graph."
+        return (
+            f"Impact for {res['matched']}: {len(res['impacted_nodes'])} node(s) across {len(res['impacted_diagrams'])} diagram(s)\n"
+            f"  Diagrams: {', '.join(res['impacted_diagrams'])}\n"
+            f"  Nodes: {', '.join(res['impacted_nodes'][:25])}"
+        )
+    if act == "set_style":
+        if not isinstance(data, dict):
+            return "ERROR: pass 'data' dict (e.g. {'language':'ru','db_dialect':'postgresql','add_rule':'...'})."
+        style_memory.update(data, scope=scope)
+        return "Saved Style Profile:\n" + style_memory.to_compact_text()
+    if act == "learn_style":
+        vp_data = inspect_vp_project(diagram_name=target or None)
+        if not vp_data or not vp_data.get("success"):
+            return "ERROR: Visual Paradigm Live Sync is not reachable at http://127.0.0.1:19842."
+        _, findings = style_memory.learn_from_vp_project(vp_data, scope=scope)
+        return "Learned style from Visual Paradigm (" + ", ".join(findings) + "):\n" + style_memory.to_compact_text()
+    if act == "sync_vp":
+        vp_data = inspect_vp_project(diagram_name=target or None)
+        if not vp_data or not vp_data.get("success"):
+            return "ERROR: Visual Paradigm Live Sync is not reachable at http://127.0.0.1:19842."
+        stats = arch_graph.sync_from_vp_project(vp_data)
+        return f"Synced VP diagrams into Architecture Graph: {stats}\n" + arch_graph.to_compact_summary()
+    if act == "clear":
+        arch_graph.clear()
+        return "Cleared project Architecture Knowledge Graph."
+    return f"ERROR: Unknown action '{action}'. Use summary, query, impact, set_style, learn_style, sync_vp, or clear."
+
+
 def register_all_tools(mcp: Any) -> None:
-    """Register the 7 focused MCP tools."""
+    """Register the 9 focused MCP tools, 3 MCP Resources, and 4 MCP Prompts."""
     for fn in (
         read_requirements,
         build_diagram,
@@ -1091,5 +1214,61 @@ def register_all_tools(mcp: Any) -> None:
         inspect_project,
         export_diagram,
         get_blueprint,
+        scan_codebase,
+        project_memory,
     ):
         mcp.tool()(fn)
+
+    # Register MCP Resources (zero-overhead on-demand reference context)
+    if hasattr(mcp, "resource"):
+        @mcp.resource("vp://dsl-guide")
+        def resource_dsl_guide() -> str:
+            """Compact 1-line DSL syntax reference for all 8 UML and ERD diagram types."""
+            return DSL_GUIDE_TEXT
+
+        @mcp.resource("vp://style-profile")
+        def resource_style_profile() -> str:
+            """Saved user diagramming conventions (language, SQL dialect, connector style, rules)."""
+            return style_memory.to_compact_text()
+
+        @mcp.resource("vp://architecture-graph")
+        def resource_architecture_graph() -> str:
+            """Persistent cross-diagram project entity and relationship graph."""
+            return arch_graph.to_compact_summary()
+
+    # Register MCP Prompts (reusable workflow templates)
+    if hasattr(mcp, "prompt"):
+        @mcp.prompt()
+        def spec_to_architecture(filepath: str) -> str:
+            """Convert a requirements document (.docx/.md/.txt) into a coordinated UML & ERD suite in Visual Paradigm."""
+            return (
+                f"1. Call read_requirements('{filepath}') and project_memory(action='summary') to load saved user style conventions.\n"
+                "2. Propose a concise architectural plan covering ERD, Class, Use Case, Component, and Deployment diagrams.\n"
+                "3. After confirmation, build each diagram via build_diagram(...) using compact 1-line DSL (see vp://dsl-guide) "
+                "keeping entity names consistent across the Architecture Knowledge Graph."
+            )
+
+        @mcp.prompt()
+        def code_to_diagrams(path: str) -> str:
+            """Reverse-engineer a local repository into Class, ERD, and Component diagrams with near-zero tokens."""
+            return (
+                f"Run scan_codebase(path='{path}', diagram_type='class'), "
+                f"scan_codebase(path='{path}', diagram_type='erd'), and "
+                f"scan_codebase(path='{path}', diagram_type='component'), then summarize the Architecture Knowledge Graph."
+            )
+
+        @mcp.prompt()
+        def vp_to_code(diagram_name: str = "", target_stack: str = "PostgreSQL + Python Pydantic") -> str:
+            """Read an open Visual Paradigm diagram deeply and generate production code or SQL migrations."""
+            return (
+                f"Call inspect_project(source='vp', diagram_name='{diagram_name}', detailed=True) to read exact tables/classes, "
+                f"columns, types, PK/FK constraints, and relations, then generate clean {target_stack} code matching the diagram."
+            )
+
+        @mcp.prompt()
+        def audit_diagram(diagram_name: str = "") -> str:
+            """Audit an open Visual Paradigm diagram for overlaps, escaped containers, and architectural drift."""
+            return (
+                f"Call inspect_project(source='vp', diagram_name='{diagram_name}', detailed=True) and project_memory(action='summary'). "
+                "Report any geometry overlaps, out-of-parent shapes, or naming mismatches across diagrams, and fix them via layout_diagram or patch_diagram."
+            )
