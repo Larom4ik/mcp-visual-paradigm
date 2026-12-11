@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-visual-paradigm"
+version = "2.0.0"
+description = "Token-efficient MCP server and universal Java plugin for native UML and ER diagram generation in Visual Paradigm (14.x-18.x+)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Larom4ik" }
+]
+keywords = [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "visual-paradigm",
+    "uml",
+    "erd",
+    "software-architecture",
+    "xmi",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Documentation",
+    "Topic :: Software Development :: Code Generators",
+]
+dependencies = [
+    "mcp>=1.0.0",
+    "pydantic>=2.0.0",
+    "python-docx>=1.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Larom4ik/mcp-visual-paradigm"
+Repository = "https://github.com/Larom4ik/mcp-visual-paradigm"
+Issues = "https://github.com/Larom4ik/mcp-visual-paradigm/issues"
+
+[project.scripts]
+mcp-visual-paradigm = "cli:cli_main"
+
+[tool.hatch.build.targets.wheel]
+only-include = [
+    "main.py",
+    "cli.py",
+    "core",
+    "exporters",
+    "mcp_tools",
+]
+
+[tool.hatch.build.targets.wheel.force-include]
+"plugin/plugin.xml" = "mcp_visual_paradigm_plugin/plugin.xml"
+"plugin/lib/mcp-plugin.jar" = "mcp_visual_paradigm_plugin/lib/mcp-plugin.jar"
+"plugin/icons" = "mcp_visual_paradigm_plugin/icons"
