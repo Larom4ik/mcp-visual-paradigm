@@ -1,24 +1,26 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="MCP Visual Paradigm" width="900">
+<p>
+  <strong>EN English</strong> &middot; <a href="https://github.com/Larom4ik/mcp-visual-paradigm/blob/main/README.ru.md">RU Русский</a>
+</p>
+
+<img src="https://raw.githubusercontent.com/Larom4ik/mcp-visual-paradigm/main/assets/banner.png" alt="MCP Visual Paradigm" width="880">
 
 <p>
+  <a href="https://pypi.org/project/mcp-visual-paradigm/"><img src="https://img.shields.io/pypi/v/mcp-visual-paradigm?style=flat-square&color=2563eb" alt="PyPI"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+"></a>
-  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-stdio-412991?style=flat-square&logo=anthropic&logoColor=white" alt="MCP"></a>
+  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-stdio-412991?style=flat-square" alt="MCP"></a>
   <a href="https://www.visual-paradigm.com/"><img src="https://img.shields.io/badge/Visual%20Paradigm-14.x--18.x%2B-00599C?style=flat-square" alt="Visual Paradigm 14-18+"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square" alt="MIT License"></a>
+  <a href="https://github.com/Larom4ik/mcp-visual-paradigm/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square" alt="MIT License"></a>
 </p>
 
 <p>
-  Bidirectional Model Context Protocol (MCP) server and universal Java plugin for generating, inspecting, and reverse-engineering UML and ER diagrams directly inside <strong>Visual Paradigm</strong>.
-</p>
-
-<p>
-  <a href="#why-this-server">Why This Server</a> &middot;
-  <a href="#supported-diagrams">Diagrams</a> &middot;
-  <a href="#quick-start">Quick Start</a> &middot;
-  <a href="#mcp-client-configuration">Client Setup</a> &middot;
-  <a href="#tools-resources--prompts">Tools &amp; Resources</a> &middot;
+  <a href="#features">Features</a> &middot;
+  <a href="#installation">Installation</a> &middot;
+  <a href="#client-setup">Client Setup</a> &middot;
+  <a href="#example-prompts">Examples</a> &middot;
+  <a href="#how-it-works">How It Works</a> &middot;
+  <a href="#reference">Tools &amp; CLI</a> &middot;
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
@@ -26,74 +28,68 @@
 
 ---
 
+**MCP Visual Paradigm** connects Visual Paradigm to AI assistants (Claude Desktop, Cursor, VS Code, Windsurf, Antigravity) over the Model Context Protocol. Instead of manually dragging boxes or fixing broken XML imports, you can describe a system, point the assistant at a specification document or codebase, and have native diagrams built directly inside Visual Paradigm.
+
 <div align="center">
-  <img src="assets/workflow.svg" alt="MCP Visual Paradigm Capabilities" width="900">
+  <img src="https://raw.githubusercontent.com/Larom4ik/mcp-visual-paradigm/main/assets/demo.gif" alt="MCP Visual Paradigm live demo" width="880">
 </div>
 
 ---
 
-## Why This Server
+## Features
 
-| Capability | `mcp-visual-paradigm` | Typical Granular VP Plugins |
-| :--- | :--- | :--- |
-| **Schema Overhead** | **9 tools (~2k tokens)** + on-demand MCP Resources | 100+ tools (~25k–35k tokens before first message) |
-| **Calls per Diagram** | **1 call** via compact 1-line DSL | 15–40 sequential tool calls |
-| **Visual Paradigm Support** | **Universal Java 8 plugin (VP 14.x – 18.x+, 58 KB JAR)** | Tied to specific VP/JDK version |
-| **Offline Mode** | Full **OMG XMI 2.1 fallback** with orthogonal routing | Requires VP running |
-| **Project Memory** | **Cross-Diagram Knowledge Graph + User Style Memory** | Stateless per call |
-| **Reverse Engineering** | **Local multi-language codebase scanner** (~0 LLM tokens) | Manual file reading |
-| **Layout Verification** | **Automatic structural Geometry Audit** (`overlaps`, `out_of_parent`) | Blind placement or costly vision loops |
-
-### Core Features
-
-- **Native Live Sync (Zero XMI)** — Streams compact JSON to the embedded plugin (`http://127.0.0.1:19842`) and creates native models/shapes through Visual Paradigm OpenAPI with `fitSize()`, hierarchical/orthogonal layout, rectilinear edge routing, and label placement.
-- **Cross-Diagram Architecture Knowledge Graph** — Persists entities and relationships across all diagrams in `.vp-mcp/architecture_graph.json`, infers cross-diagram bridges (e.g. `ERD Table <-> Domain Class <-> Component`), and supports impact analysis.
-- **User Style Memory** — Remembers your preferred diagramming language, SQL dialect (`PostgreSQL`, `MySQL`, `MSSQL`), connector style, vertical package stacking, and custom rules across sessions — and can learn them directly from an open Visual Paradigm diagram via `project_memory(action="learn_style")`.
-- **Zero-Token Local Codebase Scanner** — Parses Python (AST), C# (.NET / EF Core), TypeScript/JavaScript, Prisma schemas, and SQL DDL locally into Class, ER, or Component diagrams without dumping source files into the LLM context window.
-- **Deep Bidirectional Inspection** — Reads open Visual Paradigm diagrams including table columns, SQL types, PK/FK/Unique constraints, class attributes/methods, connectors, and geometry audit metrics — enabling diagram-to-SQL / diagram-to-code generation.
+- **Direct rendering inside Visual Paradigm (Live Sync)**: Sends structured JSON over localhost (`127.0.0.1:19842`) to a small Java 8 plugin (59 KB JAR) that creates native Visual Paradigm models and shapes via the VP OpenAPI — using VP's own `fitSize()`, orthogonal edge router, hierarchical/orthogonal auto-layout, and label placement.
+- **Works on Visual Paradigm 14.x through 18.x+**: Compiled to Java 8 bytecode with no heavy frameworks or version-locked APIs. Tested on VP 16.2 and compatible across VP 14–18+.
+- **8 diagram types**: Class, ER (physical database schema), Use Case, State Machine, Activity (with swimlanes), Deployment, Component (with Ball & Socket interfaces), and Sequence (with `alt`/`opt`/`loop`/`par` fragments).
+- **Small context footprint**: Uses 9 tools (~2k tokens total) and a compact 1-line syntax so an entire diagram is created in a single tool call instead of 20–40 round trips.
+- **Local codebase scanner**: Parses Python, C# (.NET / EF Core), TypeScript/JavaScript, Prisma schemas, and SQL DDL locally and sends the result straight to Visual Paradigm without pasting source files into the LLM chat.
+- **Two-way inspection**: Reads open Visual Paradigm diagrams back into the chat — including table columns, SQL types, PK/FK/Unique constraints, class attributes, methods, and connectors — so you can edit existing manual diagrams or generate SQL migrations and models from them.
+- **Project graph and style memory**: Keeps an entity graph in `.vp-mcp/architecture_graph.json` so naming stays consistent across diagrams, and remembers your formatting habits (language, SQL dialect, connector style, layout) in `~/.vp-mcp/style_profile.json`.
+- **Offline XMI 2.1 fallback**: If Visual Paradigm is closed or the plugin is not installed, diagrams are saved as standalone `.xmi` files that you can import via `Project -> Import -> XMI...`.
 
 ---
 
 ## Supported Diagrams
 
-| Diagram Type | `diagram_type` | Key Elements & Relations |
+| Diagram | `diagram_type` | Supported Elements |
 | :--- | :--- | :--- |
-| **Class Diagram** | `class` | Nested packages, classes, abstract classes, interfaces, attributes, methods, `Composition`, `Aggregation`, `Generalization`, `Realization`, `Dependency`, `Usage` (`<<use>>`), `Association`, notes |
-| **ER Diagram** | `erd` | `DBTable`, `DBColumn`, PostgreSQL & ANSI SQL types with precision/scale (`numeric(15, 2)`), single-PK enforcement, `UNIQUE` / `NOT NULL`, identifying & non-identifying FKs (`1:1`, `1:N`, `N:1`, `M:N`) |
-| **Use Case Diagram** | `use_case` | Actors, native `System Boundary`, use cases, `Association`, `<<Include>>`, `<<Extend>>` with named extension points, `Generalization` |
-| **State Machine** | `state` | `Initial`, `State` (`entry` / `do` / `exit`), nested composite states, `Final`, guarded transitions |
-| **Activity Diagram** | `activity` | Flow-aligned swimlanes (`ActivityPartition`), `Initial`, `Action`, `Decision`, `Merge`, `Fork`, `Join`, `Final`, `FlowFinal`, guarded flows |
-| **Deployment Diagram** | `deployment` | Equal-height tiered `Node`, `<<device>>`, nested `<<executionEnvironment>>`, deployed `<<artifact>>`, protocol-labeled `CommunicationPath`, `<<deploy>>` |
-| **Component Diagram** | `component` | Nested packages and components, stereotypes, ports, interfaces, `Realization`, `Usage` (`<<use>>`), `Dependency`, `Association` |
-| **Sequence Diagram** | `sequence` | Actor and object lifelines, numbered sync calls, dashed returns, self-messages, `alt` / `opt` / `loop` / `par` combined fragments with guarded operands |
+| Class Diagram | `class` | Nested packages, classes, abstract classes, interfaces, attributes, methods, Composition, Aggregation, Generalization, Realization, Dependency, Usage (`<<use>>`), Association, notes |
+| ER Diagram | `erd` | `DBTable`, `DBColumn`, PostgreSQL & ANSI SQL types with precision/scale (`numeric(15, 2)`), PK/FK/Unique/Nullable constraints, `1:1`, `1:N`, `N:1`, `M:N` Crow's Foot relations |
+| Use Case Diagram | `use_case` | Actors, System Boundary, use cases, Association, `<<Include>>`, `<<Extend>>` with named extension points, Generalization |
+| State Machine | `state` | Initial, State (`entry` / `do` / `exit`), nested composite states, Final, guarded transitions |
+| Activity Diagram | `activity` | Swimlanes (`ActivityPartition`), Initial, Action, Decision, Merge, Fork, Join, Final, FlowFinal, guarded flows |
+| Deployment Diagram | `deployment` | Tiered `Node`, `<<device>>`, nested `<<executionEnvironment>>`, deployed `<<artifact>>`, protocol-labeled communication paths, `<<deploy>>` |
+| Component Diagram | `component` | Nested packages and components, stereotypes, ports, native Ball & Socket interfaces, Realization, Usage (`<<use>>`), Dependency, Association |
+| Sequence Diagram | `sequence` | Actor and object lifelines, numbered sync calls, dashed returns, self-messages, `alt` / `opt` / `loop` / `par` combined fragments |
 
 ---
 
-## Quick Start
+## Installation
 
 ### Prerequisites
 
-- **Python 3.10+** (or [`uv`](https://docs.astral.sh/uv/) for zero-clone `uvx` execution)
-- **Visual Paradigm** (14.x, 15.x, 16.x, 17.x, or 18.x+, any edition) — optional if using offline XMI export only
+- **Python 3.10 or newer** (and [`uv`](https://docs.astral.sh/uv/) if you want to run via `uvx` without cloning the repository)
+- **Visual Paradigm** (14.x, 15.x, 16.x, 17.x, or 18.x+, any edition) — optional if you only need offline XMI export
 
-### Option A: Zero-Clone Install via `uvx` (Recommended)
+### 1. Install the Visual Paradigm plugin
 
-Install the universal Visual Paradigm plugin in one command (no JDK or git clone required):
+#### Option A: One-command install via `uvx` (recommended)
+
+No git clone and no JDK required — the prebuilt Java 8 plugin JAR is bundled inside the PyPI package:
 
 ```bash
 uvx mcp-visual-paradigm install-plugin
 ```
 
-Restart Visual Paradigm, open the **MCP** toolbar tab, and click **Connect**. You can verify the bridge at any time:
+This copies the plugin into Visual Paradigm's user plugins directory:
+- Windows: `%APPDATA%\VisualParadigm\plugins\com.mcp.visualparadigm`
+- macOS: `~/Library/Application Support/VisualParadigm/plugins/com.mcp.visualparadigm`
+- Linux: `~/.config/VisualParadigm/plugins/com.mcp.visualparadigm`
 
-```bash
-uvx mcp-visual-paradigm status
-```
-
-### Option B: Install from Source
+#### Option B: Install from source
 
 <details>
-<summary>Clone repository and build locally</summary>
+<summary>Clone the repository and install or rebuild the plugin locally</summary>
 
 ```bash
 git clone https://github.com/Larom4ik/mcp-visual-paradigm.git
@@ -103,27 +99,71 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Install the universal plugin (auto-detects Visual Paradigm 14–18+ and compiles to Java 8 bytecode, or deploys the bundled JAR if no JDK is present):
-
-```cmd
-install_plugin.bat
-```
-
-Or deploy via CLI on Windows / macOS / Linux:
+Install the bundled plugin via CLI (Windows / macOS / Linux):
 
 ```bash
 python cli.py install-plugin
 ```
 
+Or compile from Java sources on Windows (auto-detects any installed VP version and JDK):
+
+```cmd
+install_plugin.bat
+```
+
 </details>
+
+### 2. Enable Live Sync in Visual Paradigm
+
+1. Restart Visual Paradigm after installing the plugin.
+2. Open the **MCP** tab in the Visual Paradigm toolbar.
+3. Click **Connect**. The `Connect` button disables once active and the local bridge starts listening on `http://127.0.0.1:19842`.
+
+You can check that everything is wired properly from your terminal:
+
+```bash
+uvx mcp-visual-paradigm status
+```
 
 ---
 
-## MCP Client Configuration
+## Client Setup
 
-### Using `uvx` (Recommended)
+Add the `visual-paradigm` entry to your MCP client's config file and restart the client.
 
-Works identically in **Cursor** (`.cursor/mcp.json`), **Claude Desktop** (`claude_desktop_config.json`), **Antigravity IDE** (`.agents/mcp_config.json`), **Windsurf**, and **VS Code** (`.vscode/mcp.json`):
+### Claude Desktop
+
+Edit `%APPDATA%\Claude\claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
+
+```json
+{
+  "mcpServers": {
+    "visual-paradigm": {
+      "command": "uvx",
+      "args": ["mcp-visual-paradigm"]
+    }
+  }
+}
+```
+
+### Cursor
+
+Edit `.cursor/mcp.json` in your workspace (or Cursor Settings -> MCP -> Add new global MCP server):
+
+```json
+{
+  "mcpServers": {
+    "visual-paradigm": {
+      "command": "uvx",
+      "args": ["mcp-visual-paradigm"]
+    }
+  }
+}
+```
+
+### VS Code / Windsurf / Antigravity IDE
+
+Add the same server block to `.vscode/mcp.json`, `mcp_config.json`, or `.agents/mcp_config.json`:
 
 ```json
 {
@@ -137,9 +177,9 @@ Works identically in **Cursor** (`.cursor/mcp.json`), **Claude Desktop** (`claud
 ```
 
 <details>
-<summary>Using a local source checkout instead of <code>uvx</code></summary>
+<summary>Running from a local git clone instead of <code>uvx</code></summary>
 
-Replace `C:\\path\\to\\mcp-visual-paradigm` (or `/path/to/mcp-visual-paradigm` on macOS/Linux) with the directory where you cloned this repository:
+Replace `C:\\path\\to\\mcp-visual-paradigm` (or `/path/to/mcp-visual-paradigm` on macOS/Linux) with your clone path:
 
 ```json
 {
@@ -156,37 +196,80 @@ Replace `C:\\path\\to\\mcp-visual-paradigm` (or `/path/to/mcp-visual-paradigm` o
 
 ---
 
-## Tools, Resources & Prompts
+## Example Prompts
 
-### MCP Tools (9 Focused Tools)
+Once connected, you can ask your assistant things like:
 
-| Tool | Description |
+- *"Read `spec.docx` and build a PostgreSQL ER diagram and a Use Case diagram in Visual Paradigm."*
+- *"Scan `./src` and generate a Class diagram and a Component diagram without reading all the files manually."*
+- *"Look at the open ER diagram in Visual Paradigm, learn my naming and formatting style, and save it for future diagrams."*
+- *"Read the currently open ER diagram in Visual Paradigm and generate PostgreSQL `CREATE TABLE` migrations and Pydantic models."*
+- *"Add a `notifications` table linked 1:N to `users` and re-route the connectors cleanly."*
+- *"What diagrams and components would be affected if I change the `Order` entity?"*
+
+---
+
+## How It Works
+
+### Two components
+
+1. **Python MCP Server (`main.py` / `cli.py`)**: Talks to your AI client over MCP `stdio`, parses compact 1-line diagram specs, runs layout/linting checks, scans local repositories, and manages local project memory.
+2. **Visual Paradigm Java Plugin (`plugin/`)**: Runs a lightweight local HTTP server on `127.0.0.1:19842` inside Visual Paradigm's JVM. It exposes `/health`, `/project`, `/render`, `/layout`, `/import`, and `/export_image`.
+
+### Automatic geometry check
+
+Every time a diagram is rendered or laid out in Visual Paradigm, the plugin runs a fast structural geometry pass and returns `overlaps`, `out_of_parent`, and canvas dimensions alongside the render response. If shapes overlap or escape a parent container, the assistant gets the exact shape names immediately without needing to export and inspect a PNG.
+
+### Project graph and style memory
+
+Both memory files stay local on disk (and `.vp-mcp/` is gitignored by default):
+
+- `.vp-mcp/architecture_graph.json` — tracks tables, classes, packages, components, actors, use cases, deployment nodes, and inferred cross-diagram links across the project.
+- `~/.vp-mcp/style_profile.json` — stores your preferred language, SQL dialect, connector style, package layout, and custom rules across projects. You can set rules manually or infer them from an open diagram via `project_memory(action="learn_style")`.
+
+### Diagram showcase
+
+Native exports from Visual Paradigm 16.2 (zero manual post-editing):
+
+<div align="center">
+  <img src="https://raw.githubusercontent.com/Larom4ik/mcp-visual-paradigm/main/assets/showcase.png" alt="Visual Paradigm diagram examples" width="880">
+</div>
+
+---
+
+## Reference
+
+### CLI Commands
+
+```bash
+uvx mcp-visual-paradigm                  # Start the MCP stdio server (default)
+uvx mcp-visual-paradigm install-plugin   # Install the universal VP plugin
+uvx mcp-visual-paradigm uninstall-plugin # Remove the VP plugin
+uvx mcp-visual-paradigm status           # Check plugin install & Live Sync bridge
+uvx mcp-visual-paradigm --version        # Print version
+```
+
+### MCP Tools
+
+| Tool | Purpose |
 | :--- | :--- |
-| `build_diagram(diagram_type, spec, ...)` | Builds any of the 8 diagram types (or `batch`) in one call using compact 1-line DSL, renders natively in VP, updates the Knowledge Graph, and returns a Geometry Audit. |
-| `patch_diagram(ops, sync, ...)` | Applies incremental edits (`add_attribute`, `add_method`, `add_column`, `add_relation`, `add_note`, `set_doc`, `remove`, `clear`) in a single call. |
-| `scan_codebase(path, diagram_type, ...)` | Locally parses Python, C#, TypeScript, Prisma, or SQL DDL into Class, ER, or Component diagrams in VP with near-zero LLM input tokens. |
-| `project_memory(action, target, data, scope)` | Manages the persistent Architecture Knowledge Graph (`summary`, `query`, `impact`, `sync_vp`, `clear`) and User Style Memory (`set_style`, `learn_style`). |
-| `inspect_project(source, diagram_name, detailed)` | Returns a compact summary or deep structural dump (columns, SQL types, PK/FK, attributes, methods, connectors, geometry audit) of open VP diagrams. |
-| `layout_diagram(diagram_name, layout, connector_style)` | Re-runs Visual Paradigm native layout (`auto`, `hierarchical`, `orthogonal`, `tree`, `organic`, `route_only`) and returns an updated Geometry Audit. |
-| `export_diagram(format, diagram_name, filepath, ...)` | Syncs to Visual Paradigm (`live`), exports standalone OMG XMI 2.1 (`xmi`), or exports a rendered diagram image (`png`). |
-| `read_requirements(filepath)` | Reads `.docx`, `.md`, `.txt`, or `.json` specification documents into clean Markdown. |
-| `get_blueprint(diagram_type, domain)` | Returns a canonical reference specification for any supported diagram type. |
+| `build_diagram` | Build any of the 8 diagram types (or `batch`) in one call and render natively in VP (or save XMI if offline). |
+| `patch_diagram` | Apply batch edits (`add_attribute`, `add_method`, `add_column`, `add_relation`, `add_note`, `set_doc`, `remove`, `clear`). |
+| `scan_codebase` | Parse local Python, C#, TypeScript, Prisma, or SQL files into `class`, `erd`, or `component` diagrams. |
+| `project_memory` | Query or update the project graph (`summary`, `query`, `impact`, `sync_vp`, `clear`) and style profile (`set_style`, `learn_style`). |
+| `inspect_project` | Inspect the in-memory model and/or live open VP diagrams (`detailed=True` includes columns, types, attributes, methods, connectors, and geometry audit). |
+| `layout_diagram` | Re-run VP layout (`auto`, `hierarchical`, `orthogonal`, `tree`, `organic`, `route_only`) and connector styling (`rectilinear`, `round_rectilinear`, `oblique`, `curved`). |
+| `export_diagram` | Push to VP (`live`), export standalone OMG XMI 2.1 (`xmi`), or export a diagram image (`png`). |
+| `read_requirements` | Read `.docx`, `.md`, `.txt`, or `.json` spec files as Markdown. |
+| `get_blueprint` | Return a reference spec for a diagram type. |
 
-### MCP Resources (Zero-Overhead On-Demand Context)
+### MCP Resources & Prompts
 
-- `vp://dsl-guide` — Compact 1-line DSL reference across all 8 diagram types.
-- `vp://style-profile` — Active user styling conventions and custom rules.
-- `vp://architecture-graph` — Persistent cross-diagram project entity and relationship graph.
-
-### MCP Prompts (Built-in Workflow Templates)
-
-- `spec_to_architecture` — Convert a requirements file into a coordinated UML & ERD suite following saved user style conventions.
-- `code_to_diagrams` — Reverse-engineer a local repository into Class, ERD, and Component diagrams via `scan_codebase`.
-- `vp_to_code` — Inspect an open Visual Paradigm diagram deeply and generate PostgreSQL DDL, EF Core, Pydantic, or TypeScript code.
-- `audit_diagram` — Audit open diagrams for geometry overlaps, escaped containers, and cross-diagram drift.
+- **Resources**: `vp://dsl-guide` (compact syntax reference), `vp://style-profile` (saved conventions), `vp://architecture-graph` (project entity graph).
+- **Prompts**: `spec_to_architecture`, `code_to_diagrams`, `vp_to_code`, `audit_diagram`.
 
 <details>
-<summary>Compact DSL Examples</summary>
+<summary>Compact 1-Line DSL Examples</summary>
 
 **ER Diagram**
 ```json
@@ -194,19 +277,11 @@ Replace `C:\\path\\to\\mcp-visual-paradigm` (or `/path/to/mcp-visual-paradigm` o
   "entities": [
     {
       "name": "users",
-      "columns": [
-        "id: int4 PK",
-        "email: varchar(255) NOT NULL UNIQUE",
-        "created_at: timestamp NOT NULL"
-      ]
+      "columns": ["id: int4 PK", "email: varchar(255) NOT NULL UNIQUE", "created_at: timestamp NOT NULL"]
     },
     {
       "name": "orders",
-      "columns": [
-        "id: int4 PK",
-        "user_id: int4 FK NOT NULL",
-        "total: numeric(15, 2) NOT NULL"
-      ]
+      "columns": ["id: int4 PK", "user_id: int4 FK NOT NULL", "total: numeric(15, 2) NOT NULL"]
     }
   ],
   "relations": ["users 1:N orders"]
@@ -235,24 +310,19 @@ Replace `C:\\path\\to\\mcp-visual-paradigm` (or `/path/to/mcp-visual-paradigm` o
 }
 ```
 
-**Deployment Diagram**
+**Component Diagram (with Ball & Socket interfaces)**
 ```json
 {
-  "nodes": [
-    "Client PC [device]",
-    "Application Server [device]",
-    ".NET 8 Runtime [env] @Application Server",
-    "Database Server [device]",
-    "PostgreSQL [env] @Database Server"
+  "components": [
+    "WebClient [package]",
+    "api @WebClient",
+    "REST API [interface]",
+    "Backend [package]",
+    "Controllers @Backend"
   ],
-  "artifacts": [
-    "index.html @Client PC",
-    "Api.dll @.NET 8 Runtime",
-    "app_db @PostgreSQL"
-  ],
-  "paths": [
-    "Client PC -- Application Server : HTTPS (Port 443)",
-    "Application Server -- Database Server : TCP/IP (Port 5432)"
+  "relations": [
+    "api ..> REST API <<use>>",
+    "Controllers ..> REST API"
   ]
 }
 ```
@@ -263,12 +333,14 @@ Replace `C:\\path\\to\\mcp-visual-paradigm` (or `/path/to/mcp-visual-paradigm` o
 
 ## Troubleshooting
 
-- **Live Sync not reachable**: Verify Visual Paradigm is running and **MCP -> Connect** is active, or run `uvx mcp-visual-paradigm status` (checks `http://127.0.0.1:19842/health`).
-- **Plugin updates not taking effect**: Visual Paradigm caches plugin JARs in memory while running. Always restart Visual Paradigm after installing or rebuilding the plugin.
-- **Offline mode (no plugin)**: When port `19842` is unreachable, `build_diagram` and `export_diagram(format="xmi")` write a standalone `.xmi` file that can be imported via **Project -> Import -> XMI...**.
+- **Plugin does not appear in Visual Paradigm**: Make sure you restarted Visual Paradigm completely after running `install-plugin`. Check that `plugin.xml` and `lib/mcp-plugin.jar` exist in `%APPDATA%\VisualParadigm\plugins\com.mcp.visualparadigm` (Windows) or your OS equivalent.
+- **Bridge offline / connection refused on `127.0.0.1:19842`**: Open the **MCP** tab in Visual Paradigm and click **Connect**. You can verify directly in a browser by opening `http://127.0.0.1:19842/health`.
+- **Changes after updating the plugin don't show up**: Visual Paradigm keeps plugin JARs loaded in its JVM until exit. Always restart Visual Paradigm after updating or rebuilding the plugin.
+- **New arrows I draw manually are right-angled**: Generated diagrams set `Rectilinear` as the diagram-level connector style in Visual Paradigm (other diagrams are unaffected). Right-click the diagram background -> `Connectors -> Style -> Oblique` to switch back at any time.
+- **Using without Visual Paradigm running**: Leave VP closed — `build_diagram` automatically falls back to exporting a standalone `.xmi` file that you can import later via `Project -> Import -> XMI...`.
 
 ---
 
 ## License
 
-Released under the [MIT License](LICENSE).
+MIT — see [LICENSE](LICENSE).

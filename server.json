@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Larom4ik/mcp-visual-paradigm",
-  "description": "Token-efficient MCP server and universal Java plugin for generating native UML and ER diagrams in Visual Paradigm (14.x-18.x+).",
+  "description": "MCP server and universal Java plugin for generating and inspecting UML and ER diagrams in Visual Paradigm (14.x-18.x+).",
   "repository": {
     "url": "https://github.com/Larom4ik/mcp-visual-paradigm",
     "source": "github"

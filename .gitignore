@@ -6,6 +6,7 @@ venv/
 *.xmi
 *.png
 !plugin/icons/*.png
+!assets/*.png
 *.vpp
 .idea/
 .vscode/
