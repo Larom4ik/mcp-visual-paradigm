@@ -10,3 +10,7 @@ venv/
 .vscode/
 plugin/bin/
 plugin/dist/
+.vp-mcp/
+dist/
+build/
+*.egg-info/
