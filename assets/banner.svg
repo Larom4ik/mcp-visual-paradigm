@@ -1,18 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" width="960" height="280" role="img" aria-label="MCP Visual Paradigm Architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300" role="img" aria-label="MCP Visual Paradigm Architecture">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0d1117"/>
-      <stop offset="100%" stop-color="#141b24"/>
+      <stop offset="100%" stop-color="#141c27"/>
     </linearGradient>
     <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#38bdf8"/>
       <stop offset="100%" stop-color="#2563eb"/>
     </linearGradient>
     <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#161f2c"/>
-      <stop offset="100%" stop-color="#111822"/>
+      <stop offset="0%" stop-color="#172030"/>
+      <stop offset="100%" stop-color="#101722"/>
     </linearGradient>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowBid" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#38bdf8"/>
     </marker>
     <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -21,99 +24,116 @@
   </defs>
 
   <!-- Canvas -->
-  <rect width="960" height="280" rx="14" fill="url(#bg)" stroke="#243041" stroke-width="1.5"/>
+  <rect width="960" height="300" rx="14" fill="url(#bg)" stroke="#243144" stroke-width="1.5"/>
 
-  <!-- Subtle dot grid -->
-  <g fill="#1e293b" opacity="0.6">
-    <circle cx="40" cy="40" r="1.2"/><circle cx="80" cy="40" r="1.2"/><circle cx="120" cy="40" r="1.2"/>
-    <circle cx="840" cy="40" r="1.2"/><circle cx="880" cy="40" r="1.2"/><circle cx="920" cy="40" r="1.2"/>
-    <circle cx="40" cy="240" r="1.2"/><circle cx="80" cy="240" r="1.2"/><circle cx="120" cy="240" r="1.2"/>
-    <circle cx="840" cy="240" r="1.2"/><circle cx="880" cy="240" r="1.2"/><circle cx="920" cy="240" r="1.2"/>
+  <!-- Subtle corner dots -->
+  <g fill="#233248" opacity="0.65">
+    <circle cx="36" cy="36" r="1.4"/><circle cx="64" cy="36" r="1.4"/><circle cx="92" cy="36" r="1.4"/>
+    <circle cx="868" cy="36" r="1.4"/><circle cx="896" cy="36" r="1.4"/><circle cx="924" cy="36" r="1.4"/>
+    <circle cx="36" cy="264" r="1.4"/><circle cx="64" cy="264" r="1.4"/><circle cx="92" cy="264" r="1.4"/>
+    <circle cx="868" cy="264" r="1.4"/><circle cx="896" cy="264" r="1.4"/><circle cx="924" cy="264" r="1.4"/>
   </g>
 
-  <!-- Top title bar -->
-  <text x="480" y="42" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#f8fafc" letter-spacing="0.3">
+  <!-- Header -->
+  <text x="480" y="42" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#f8fafc" letter-spacing="0.3">
     MCP Visual Paradigm
   </text>
   <text x="480" y="64" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#94a3b8">
-    Model Context Protocol bridge for native UML and ERD generation in Visual Paradigm (14.x - 18.x+)
+    Bidirectional Model Context Protocol bridge for native UML &amp; ERD modeling in Visual Paradigm (14.x - 18.x+)
   </text>
-  <rect x="415" y="75" width="130" height="2.5" rx="1.25" fill="url(#accent)"/>
+  <rect x="410" y="75" width="140" height="2.5" rx="1.25" fill="url(#accent)"/>
 
   <!-- Node 1: AI Client -->
-  <g transform="translate(46, 108)">
-    <rect width="218" height="124" rx="10" fill="url(#cardBg)" stroke="#2d3c52" stroke-width="1.4"/>
-    <rect width="218" height="4" rx="2" fill="#38bdf8"/>
-    <text x="109" y="34" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600" fill="#f1f5f9">
+  <g transform="translate(38, 108)">
+    <rect width="222" height="148" rx="10" fill="url(#cardBg)" stroke="#2d3e57" stroke-width="1.4"/>
+    <rect width="222" height="4" rx="2" fill="#38bdf8"/>
+    <text x="111" y="34" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600" fill="#f1f5f9">
       AI Client / IDE
     </text>
-    <text x="109" y="56" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">
+    <text x="111" y="57" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">
       Claude Desktop, Cursor,
     </text>
-    <text x="109" y="73" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">
+    <text x="111" y="74" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">
       Windsurf, VS Code, Antigravity
     </text>
-    <rect x="34" y="88" width="150" height="22" rx="5" fill="#0f172a" stroke="#1e293b"/>
-    <text x="109" y="103" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" fill="#7dd3fc">
-      7 tools (~1.5k tokens)
+    <rect x="20" y="90" width="182" height="21" rx="5" fill="#0c1320" stroke="#1e293b"/>
+    <text x="111" y="104" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.2" fill="#7dd3fc">
+      9 tools · 3 resources · 4 prompts
+    </text>
+    <rect x="20" y="117" width="182" height="20" rx="5" fill="#0c1320" stroke="#1e293b"/>
+    <text x="111" y="130" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.2" fill="#a7f3d0">
+      uvx mcp-visual-paradigm
     </text>
   </g>
 
-  <!-- Arrow 1 -> 2 -->
-  <line x1="264" y1="170" x2="346" y2="170" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="305" y="159" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" fill="#7dd3fc">
+  <!-- Arrow 1 <-> 2 -->
+  <line x1="264" y1="182" x2="342" y2="182" stroke="#38bdf8" stroke-width="2" marker-start="url(#arrowBid)" marker-end="url(#arrowBid)"/>
+  <text x="303" y="169" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" fill="#7dd3fc">
     MCP stdio
+  </text>
+  <text x="303" y="198" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#64748b">
+    ~2k tokens
   </text>
 
   <!-- Node 2: Python MCP Server -->
-  <g transform="translate(352, 102)">
-    <rect width="256" height="136" rx="10" fill="url(#cardBg)" stroke="#38bdf8" stroke-width="1.6"/>
-    <rect width="256" height="4" rx="2" fill="url(#accent)"/>
-    <text x="128" y="32" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600" fill="#f8fafc">
+  <g transform="translate(348, 100)">
+    <rect width="264" height="164" rx="10" fill="url(#cardBg)" stroke="#38bdf8" stroke-width="1.6"/>
+    <rect width="264" height="4" rx="2" fill="url(#accent)"/>
+    <text x="132" y="31" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600" fill="#f8fafc">
       mcp-visual-paradigm
     </text>
-    <text x="128" y="54" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#cbd5e1">
-      Compact 1-Line DSL Parser
+    <text x="132" y="53" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#cbd5e1">
+      Compact 1-Line DSL &amp; Auto-Fix Linter
     </text>
-    <text x="128" y="72" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#cbd5e1">
-      Architecture Linter &amp; Auto-Fix
+    <text x="132" y="72" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#cbd5e1">
+      Knowledge Graph &amp; User Style Memory
     </text>
-    <text x="128" y="90" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#cbd5e1">
-      Layout &amp; Orthogonal Router
+    <text x="132" y="91" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#cbd5e1">
+      Local Code Scanner (Py / C# / TS / SQL)
     </text>
-    <rect x="28" y="103" width="200" height="22" rx="5" fill="#0f172a" stroke="#1e293b"/>
-    <text x="128" y="118" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" fill="#7dd3fc">
+    <text x="132" y="110" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#cbd5e1">
+      Smart Layout &amp; Orthogonal Router
+    </text>
+    <rect x="24" y="126" width="216" height="23" rx="5" fill="#0c1320" stroke="#1e293b"/>
+    <text x="132" y="141" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" fill="#7dd3fc">
       8 UML &amp; ERD diagram types
     </text>
   </g>
 
-  <!-- Arrow 2 -> 3 (top: Live Sync) -->
-  <path d="M 608 150 L 690 150" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
-  <text x="649" y="139" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" fill="#7dd3fc">
+  <!-- Arrow 2 <-> 3 (top: Live Sync) -->
+  <line x1="616" y1="154" x2="694" y2="154" stroke="#38bdf8" stroke-width="2" marker-start="url(#arrowBid)" marker-end="url(#arrowBid)"/>
+  <text x="655" y="142" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.2" fill="#7dd3fc">
     HTTP :19842
+  </text>
+  <text x="655" y="169" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.2" fill="#64748b">
+    render + inspect
   </text>
 
   <!-- Arrow 2 -> 3 (bottom: XMI fallback) -->
-  <path d="M 608 196 L 690 196" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5,4" fill="none" marker-end="url(#arrowMuted)"/>
-  <text x="649" y="213" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10" fill="#94a3b8">
+  <line x1="612" y1="212" x2="694" y2="212" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arrowMuted)"/>
+  <text x="655" y="229" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.8" fill="#94a3b8">
     XMI 2.1 fallback
   </text>
 
   <!-- Node 3: Visual Paradigm + Plugin -->
-  <g transform="translate(696, 108)">
-    <rect width="218" height="124" rx="10" fill="url(#cardBg)" stroke="#2d3c52" stroke-width="1.4"/>
-    <rect width="218" height="4" rx="2" fill="#2563eb"/>
-    <text x="109" y="34" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600" fill="#f1f5f9">
+  <g transform="translate(700, 108)">
+    <rect width="222" height="148" rx="10" fill="url(#cardBg)" stroke="#2d3e57" stroke-width="1.4"/>
+    <rect width="222" height="4" rx="2" fill="#2563eb"/>
+    <text x="111" y="34" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600" fill="#f1f5f9">
       Visual Paradigm
     </text>
-    <text x="109" y="56" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">
-      Universal Java 8 Plugin
+    <text x="111" y="57" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">
+      Universal Java 8 Plugin (58 KB)
     </text>
-    <text x="109" y="73" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">
+    <text x="111" y="74" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">
       Native OpenAPI + fitSize()
     </text>
-    <rect x="28" y="88" width="162" height="22" rx="5" fill="#0f172a" stroke="#1e293b"/>
-    <text x="109" y="103" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" fill="#93c5fd">
+    <rect x="20" y="90" width="182" height="21" rx="5" fill="#0c1320" stroke="#1e293b"/>
+    <text x="111" y="104" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.2" fill="#93c5fd">
+      Geometry Audit &amp; PNG Export
+    </text>
+    <rect x="20" y="117" width="182" height="20" rx="5" fill="#0c1320" stroke="#1e293b"/>
+    <text x="111" y="130" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.2" fill="#cbd5e1">
       VP 14.x / 15 / 16 / 17 / 18+
     </text>
   </g>
