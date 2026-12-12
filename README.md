@@ -8,6 +8,7 @@
 
 <p>
   <a href="https://pypi.org/project/mcp-visual-paradigm/"><img src="https://img.shields.io/pypi/v/mcp-visual-paradigm?style=flat-square&color=2563eb" alt="PyPI"></a>
+  <a href="https://github.com/Larom4ik/mcp-visual-paradigm/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Larom4ik/mcp-visual-paradigm/ci.yml?style=flat-square&label=CI" alt="CI"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+"></a>
   <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-stdio-412991?style=flat-square" alt="MCP"></a>
   <a href="https://www.visual-paradigm.com/"><img src="https://img.shields.io/badge/Visual%20Paradigm-14.x--18.x%2B-00599C?style=flat-square" alt="Visual Paradigm 14-18+"></a>
@@ -38,13 +39,15 @@
 
 ## Features
 
-- **Direct rendering inside Visual Paradigm (Live Sync)**: Sends structured JSON over localhost (`127.0.0.1:19842`) to a small Java 8 plugin (59 KB JAR) that creates native Visual Paradigm models and shapes via the VP OpenAPI — using VP's own `fitSize()`, orthogonal edge router, hierarchical/orthogonal auto-layout, and label placement.
+- **Direct rendering inside Visual Paradigm (Live Sync)**: Sends structured JSON over localhost (`127.0.0.1:19842`, configurable via `VP_MCP_PORT`) to a small Java 8 plugin (65 KB JAR) that creates native Visual Paradigm models and shapes via the VP OpenAPI — using VP's own `fitSize()`, orthogonal edge router, hierarchical/orthogonal auto-layout, and label placement.
 - **Works on Visual Paradigm 14.x through 18.x+**: Compiled to Java 8 bytecode with no heavy frameworks or version-locked APIs. Tested on VP 16.2 and compatible across VP 14–18+.
-- **8 diagram types**: Class, ER (physical database schema), Use Case, State Machine, Activity (with swimlanes), Deployment, Component (with Ball & Socket interfaces), and Sequence (with `alt`/`opt`/`loop`/`par` fragments).
-- **Small context footprint**: Uses 9 tools (~2k tokens total) and a compact 1-line syntax so an entire diagram is created in a single tool call instead of 20–40 round trips.
+- **8 diagram types**: Class, ER (physical database schema), Use Case, State Machine, Activity (with swimlanes), Deployment, Component (with native Required Interface `(` sockets and Ball & Socket interfaces), and Sequence (with `alt`/`opt`/`loop`/`par` fragments).
+- **Optional AI Vision toggle**: A dedicated **Vision: OFF / ON** button in Visual Paradigm's `MCP` toolbar lets you control visual feedback with one click. Off by default (zero image tokens); when enabled, the server exports the diagram via VP's native image renderer (not a screen capture) and attaches a compact PNG preview directly to MCP responses so multimodal models can inspect layouts visually.
+- **Manual layout preservation & Undo**: Updating an existing diagram preserves your manual shape coordinates and connector waypoints by default (`preserve_layout=true`), and the server keeps 10 in-memory snapshots so any edit can be reverted via `patch_diagram(ops=[{"op": "undo"}])`.
+- **Small context footprint**: Uses 9 annotated tools (`ToolAnnotations` + full parameter schemas) and a compact 1-line syntax so an entire diagram is created in a single tool call instead of 20–40 round trips.
 - **Local codebase scanner**: Parses Python, C# (.NET / EF Core), TypeScript/JavaScript, Prisma schemas, and SQL DDL locally and sends the result straight to Visual Paradigm without pasting source files into the LLM chat.
 - **Two-way inspection**: Reads open Visual Paradigm diagrams back into the chat — including table columns, SQL types, PK/FK/Unique constraints, class attributes, methods, and connectors — so you can edit existing manual diagrams or generate SQL migrations and models from them.
-- **Project graph and style memory**: Keeps an entity graph in `.vp-mcp/architecture_graph.json` so naming stays consistent across diagrams, and remembers your formatting habits (language, SQL dialect, connector style, layout) in `~/.vp-mcp/style_profile.json`.
+- **Project graph, work log, and style memory**: Stores a temporal entity graph, done/pending task checklist, saved decisions/corrections, and manual VP edit drift detection in `.vp-mcp/architecture_graph.json`, while remembering your formatting habits in `~/.vp-mcp/style_profile.json`.
 - **Offline XMI 2.1 fallback**: If Visual Paradigm is closed or the plugin is not installed, diagrams are saved as standalone `.xmi` files that you can import via `Project -> Import -> XMI...`.
 
 ---
@@ -118,6 +121,7 @@ install_plugin.bat
 1. Restart Visual Paradigm after installing the plugin.
 2. Open the **MCP** tab in the Visual Paradigm toolbar.
 3. Click **Connect**. The `Connect` button disables once active and the local bridge starts listening on `http://127.0.0.1:19842`.
+4. *(Optional)* Click **Vision: OFF** to switch it to **Vision: ON** (blue eye icon with a green checkmark) whenever you want the assistant to visually inspect rendered diagrams as PNG images.
 
 You can check that everything is wired properly from your terminal:
 
@@ -216,16 +220,18 @@ Once connected, you can ask your assistant things like:
 1. **Python MCP Server (`main.py` / `cli.py`)**: Talks to your AI client over MCP `stdio`, parses compact 1-line diagram specs, runs layout/linting checks, scans local repositories, and manages local project memory.
 2. **Visual Paradigm Java Plugin (`plugin/`)**: Runs a lightweight local HTTP server on `127.0.0.1:19842` inside Visual Paradigm's JVM. It exposes `/health`, `/project`, `/render`, `/layout`, `/import`, and `/export_image`.
 
-### Automatic geometry check
+### Automatic geometry check & AI Vision
 
-Every time a diagram is rendered or laid out in Visual Paradigm, the plugin runs a fast structural geometry pass and returns `overlaps`, `out_of_parent`, and canvas dimensions alongside the render response. If shapes overlap or escape a parent container, the assistant gets the exact shape names immediately without needing to export and inspect a PNG.
+Every time a diagram is rendered or laid out in Visual Paradigm, the plugin runs a fast structural geometry pass and returns `overlaps`, `out_of_parent`, and canvas dimensions alongside the render response. This catches layout issues immediately with zero image tokens.
+
+If you also want visual inspection, click **Vision: OFF** in Visual Paradigm's `MCP` toolbar to toggle **Vision: ON**. When enabled, rendered diagrams are exported cleanly through VP's native `exportDiagramAsImage` API (working even when Visual Paradigm is minimized or behind other windows), resized to at most `1024px` wide, and returned directly as MCP `ImageContent`.
 
 ### Project graph and style memory
 
-Both memory files stay local on disk (and `.vp-mcp/` is gitignored by default):
+Both memory files stay local on disk as plain human-readable JSON (and `.vp-mcp/` is gitignored by default):
 
-- `.vp-mcp/architecture_graph.json` — tracks tables, classes, packages, components, actors, use cases, deployment nodes, and inferred cross-diagram links across the project.
-- `~/.vp-mcp/style_profile.json` — stores your preferred language, SQL dialect, connector style, package layout, and custom rules across projects. You can set rules manually or infer them from an open diagram via `project_memory(action="learn_style")`.
+- `.vp-mcp/architecture_graph.json` — tracks entities across all 8 diagram types, temporal edge history (`valid_from` / `valid_until`), cross-diagram links, done/pending tasks, saved decisions/corrections, and manual VP edit drift.
+- `~/.vp-mcp/style_profile.json` — stores your preferred language, SQL dialect, connector style, package layout, detail level, and custom rules across projects. You can set rules manually or infer them from an open diagram via `project_memory(action="learn_style")`.
 
 ### Diagram showcase
 
@@ -253,19 +259,19 @@ uvx mcp-visual-paradigm --version        # Print version
 
 | Tool | Purpose |
 | :--- | :--- |
-| `build_diagram` | Build any of the 8 diagram types (or `batch`) in one call and render natively in VP (or save XMI if offline). |
-| `patch_diagram` | Apply batch edits (`add_attribute`, `add_method`, `add_column`, `add_relation`, `add_note`, `set_doc`, `remove`, `clear`). |
+| `build_diagram` | Build any of the 8 diagram types (or `batch`) in one call and render natively in VP (preserving manual layout when `preserve_layout=true`, or saving XMI if offline). |
+| `patch_diagram` | Apply batch edits (`add_attribute`, `add_method`, `add_column`, `add_relation`, `add_note`, `set_doc`, `remove`, `clear`, `undo`). |
 | `scan_codebase` | Parse local Python, C#, TypeScript, Prisma, or SQL files into `class`, `erd`, or `component` diagrams. |
-| `project_memory` | Query or update the project graph (`summary`, `query`, `impact`, `sync_vp`, `clear`) and style profile (`set_style`, `learn_style`). |
+| `project_memory` | Query or update the project graph (`summary`, `query`, `impact`, `remember`, `tasks`, `timeline`, `sync_vp`, `clear`) and style profile (`set_style`, `learn_style`). |
 | `inspect_project` | Inspect the in-memory model and/or live open VP diagrams (`detailed=True` includes columns, types, attributes, methods, connectors, and geometry audit). |
-| `layout_diagram` | Re-run VP layout (`auto`, `hierarchical`, `orthogonal`, `tree`, `organic`, `route_only`) and connector styling (`rectilinear`, `round_rectilinear`, `oblique`, `curved`). |
-| `export_diagram` | Push to VP (`live`), export standalone OMG XMI 2.1 (`xmi`), or export a diagram image (`png`). |
+| `layout_diagram` | Re-run VP layout (`auto`, `hierarchical`, `orthogonal`, `tree`, `organic`, `route_only`) and connector styling (`rectilinear`, `straight`, `curved`). |
+| `export_diagram` | Push to VP (`live`), export standalone OMG XMI 2.1 (`xmi`), or export a diagram image (`png`, with optional `return_image` or VP's AI Vision toggle). |
 | `read_requirements` | Read `.docx`, `.md`, `.txt`, or `.json` spec files as Markdown. |
 | `get_blueprint` | Return a reference spec for a diagram type. |
 
 ### MCP Resources & Prompts
 
-- **Resources**: `vp://dsl-guide` (compact syntax reference), `vp://style-profile` (saved conventions), `vp://architecture-graph` (project entity graph).
+- **Resources**: `vp://dsl-guide` (compact syntax reference), `vp://style-profile` (saved conventions), `vp://architecture-graph` (project entity graph), `vp://work-log` (done/pending tasks and recent timeline).
 - **Prompts**: `spec_to_architecture`, `code_to_diagrams`, `vp_to_code`, `audit_diagram`.
 
 <details>
@@ -334,7 +340,7 @@ uvx mcp-visual-paradigm --version        # Print version
 ## Troubleshooting
 
 - **Plugin does not appear in Visual Paradigm**: Make sure you restarted Visual Paradigm completely after running `install-plugin`. Check that `plugin.xml` and `lib/mcp-plugin.jar` exist in `%APPDATA%\VisualParadigm\plugins\com.mcp.visualparadigm` (Windows) or your OS equivalent.
-- **Bridge offline / connection refused on `127.0.0.1:19842`**: Open the **MCP** tab in Visual Paradigm and click **Connect**. You can verify directly in a browser by opening `http://127.0.0.1:19842/health`.
+- **Bridge offline / connection refused on `127.0.0.1:19842`**: Open the **MCP** tab in Visual Paradigm and click **Connect**. You can verify directly in a browser by opening `http://127.0.0.1:19842/health`. If port `19842` is already in use, set `VP_MCP_PORT` in your environment for both Visual Paradigm and your MCP client.
 - **Changes after updating the plugin don't show up**: Visual Paradigm keeps plugin JARs loaded in its JVM until exit. Always restart Visual Paradigm after updating or rebuilding the plugin.
 - **New arrows I draw manually are right-angled**: Generated diagrams set `Rectilinear` as the diagram-level connector style in Visual Paradigm (other diagrams are unaffected). Right-click the diagram background -> `Connectors -> Style -> Oblique` to switch back at any time.
 - **Using without Visual Paradigm running**: Leave VP closed — `build_diagram` automatically falls back to exporting a standalone `.xmi` file that you can import later via `Project -> Import -> XMI...`.

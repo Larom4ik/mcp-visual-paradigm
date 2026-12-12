@@ -8,6 +8,7 @@
 
 <p>
   <a href="https://pypi.org/project/mcp-visual-paradigm/"><img src="https://img.shields.io/pypi/v/mcp-visual-paradigm?style=flat-square&color=2563eb" alt="PyPI"></a>
+  <a href="https://github.com/Larom4ik/mcp-visual-paradigm/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Larom4ik/mcp-visual-paradigm/ci.yml?style=flat-square&label=CI" alt="CI"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+"></a>
   <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-stdio-412991?style=flat-square" alt="MCP"></a>
   <a href="https://www.visual-paradigm.com/"><img src="https://img.shields.io/badge/Visual%20Paradigm-14.x--18.x%2B-00599C?style=flat-square" alt="Visual Paradigm 14-18+"></a>
@@ -38,13 +39,15 @@
 
 ## Возможности
 
-- **Прямой рендер в Visual Paradigm (Live Sync)**: сервер передаёт JSON по локальному адресу `127.0.0.1:19842` в небольшой Java 8 плагин (59 КБ JAR), который создаёт нативные модели и фигуры через VP OpenAPI — с родным `fitSize()`, 90° маршрутизацией стрелок, авто-раскладкой и расстановкой подписей.
+- **Прямой рендер в Visual Paradigm (Live Sync)**: сервер передаёт JSON по локальному адресу `127.0.0.1:19842` (порт можно переопределить через `VP_MCP_PORT`) в небольшой Java 8 плагин (65 КБ JAR), который создаёт нативные модели и фигуры через VP OpenAPI — с родным `fitSize()`, 90° маршрутизацией стрелок, авто-раскладкой и расстановкой подписей.
 - **Поддержка Visual Paradigm 14.x – 18.x+**: плагин собран под байткод Java 8 без привязки к конкретной версии VP или тяжёлым фреймворкам. Проверен на VP 16.2 и совместим с версиями 14–18+.
-- **8 типов диаграмм**: Class, ER (физическая схема БД), Use Case, State Machine, Activity (с дорожками), Deployment, Component (с интерфейсами Ball & Socket) и Sequence (с фрагментами `alt`/`opt`/`loop`/`par`).
-- **Экономный расход контекста**: всего 9 инструментов (~2k токенов) и компактный однострочный синтаксис — вся диаграмма собирается за один вызов, а не за 20–40 шагов.
+- **8 типов диаграмм**: Class, ER (физическая схема БД), Use Case, State Machine, Activity (с дорожками), Deployment, Component (с нативными сокетами Required Interface `(` и Ball & Socket) и Sequence (с фрагментами `alt`/`opt`/`loop`/`par`).
+- **Переключатель AI Vision в панели VP**: кнопка **Vision: OFF / ON** во вкладке `MCP` позволяет в один клик включать и выключать визуальную проверку. По умолчанию выключена (0 лишних токенов); при включении плагин выгружает диаграмму через нативный `exportDiagramAsImage` (не скриншот экрана) и прикрепляет сжатый PNG к ответу MCP, чтобы модель сама видела результат.
+- **Сохранение ручной раскладки и откат (`undo`)**: при обновлении существующей диаграммы плагин по умолчанию сохраняет твои ручные координаты фигур и точки изгиба стрелок (`preserve_layout=true`), а сервер хранит 10 последних снимков модели для отката через `patch_diagram(ops=[{"op": "undo"}])`.
+- **Экономный расход контекста**: всего 9 инструментов с полными `ToolAnnotations` и схемами параметров плюс компактный однострочный DSL — вся диаграмма собирается за один вызов, а не за 20–40 шагов.
 - **Локальный сканер кода**: парсит Python, C# (.NET / EF Core), TypeScript/JavaScript, Prisma и SQL DDL локально на машине и сразу отправляет модель в Visual Paradigm, не загружая исходники в чат LLM.
 - **Двустороннее чтение из VP**: считывает уже открытые в Visual Paradigm диаграммы обратно в чат — с колонками таблиц, SQL-типами, ограничениями `PK`/`FK`/`UNIQUE`, атрибутами, методами и связями. Можно дорабатывать ручные диаграммы или генерировать по ним SQL-миграции и код.
-- **Граф проекта и память стиля**: сохраняет сущности всех диаграмм в `.vp-mcp/architecture_graph.json`, чтобы имена оставались согласованными, и запоминает твои предпочтения по оформлению (язык, диалект БД, стрелки, раскладка) в `~/.vp-mcp/style_profile.json`.
+- **Граф проекта, трекер задач и память стиля**: хранит темпоральный граф сущностей, список сделанных/оставшихся задач, сохранённые решения и детектор ручных правок в VP в `.vp-mcp/architecture_graph.json`, а привычки оформления — в `~/.vp-mcp/style_profile.json`.
 - **Оффлайн-режим (XMI 2.1)**: если Visual Paradigm закрыт или плагин не установлен, диаграмма сохраняется в `.xmi` файл для импорта через `Project -> Import -> XMI...`.
 
 ---
@@ -118,6 +121,7 @@ install_plugin.bat
 1. Перезапусти Visual Paradigm после установки плагина.
 2. Открой вкладку **MCP** на верхней панели инструментов.
 3. Нажми **Connect**. Кнопка станет неактивной, а локальный мост запустится на `http://127.0.0.1:19842`.
+4. *(По желанию)* Нажми **Vision: OFF**, чтобы переключить в **Vision: ON** (синий глаз с зелёной галочкой), если хочешь, чтобы ассистент автоматически видел рендер диаграмм в виде PNG.
 
 Проверить, что плагин установлен и мост отвечает:
 
@@ -216,16 +220,18 @@ uvx mcp-visual-paradigm status
 1. **Python MCP-сервер (`main.py` / `cli.py`)**: общается с AI-клиентом по MCP `stdio`, разбирает компактный DSL, проверяет модель линтером, сканирует локальные репозитории и ведёт локальную память проекта.
 2. **Java-плагин для Visual Paradigm (`plugin/`)**: поднимает локальный HTTP-сервер на `127.0.0.1:19842` внутри JVM Visual Paradigm (`/health`, `/project`, `/render`, `/layout`, `/import`, `/export_image`).
 
-### Автоматическая проверка геометрии
+### Автоматическая проверка геометрии и AI Vision
 
-После каждого рендера или авто-раскладки плагин сам проверяет координаты всех фигур и возвращает краткий отчёт (`overlaps`, `out_of_parent`, общие габариты). Если фигуры наехали друг на друга или вышли за границы пакета, ассистент сразу видит проблемные имена без лишних PNG-скриншотов.
+После каждого рендера или авто-раскладки плагин сам проверяет координаты всех фигур и возвращает краткий отчёт (`overlaps`, `out_of_parent`, общие габариты). Базовые проблемы с наложениями видны сразу и без лишнего расхода токенов.
+
+Если нужна именно визуальная проверка, нажми **Vision: OFF** на панели `MCP` в Visual Paradigm (переключится в **Vision: ON**). В этом режиме плагин выгружает готовую диаграмму через нативный API `exportDiagramAsImage` (работает даже при свёрнутом окне VP), сжимает картинку до ширины `<= 1024px` и передаёт её напрямую в MCP как `ImageContent`.
 
 ### Граф проекта и память стиля
 
-Оба файла лежат локально (папка `.vp-mcp/` добавлена в `.gitignore`):
+Оба файла хранятся локально в читаемом JSON (папка `.vp-mcp/` добавлена в `.gitignore`):
 
-- `.vp-mcp/architecture_graph.json` — хранит таблицы, классы, пакеты, компоненты, акторов, узлы развёртывания и связи между диаграммами одного проекта.
-- `~/.vp-mcp/style_profile.json` — хранит твои привычки оформления (язык, диалект SQL, стиль стрелок, вертикальные пакеты, личные правила) между разными проектами. Можно задать вручную или считать с готовой диаграммы через `project_memory(action="learn_style")`.
+- `.vp-mcp/architecture_graph.json` — хранит сущности всех 8 типов диаграмм, историю связей во времени (`valid_from` / `valid_until`), междиаграммные ссылки, список выполненных и оставшихся задач, сохранённые решения и детектор ручных правок в VP.
+- `~/.vp-mcp/style_profile.json` — хранит твои привычки оформления (язык, диалект SQL, стиль стрелок, вертикальные пакеты, уровень детализации, личные правила) между разными проектами. Можно задать вручную или считать с готовой диаграммы через `project_memory(action="learn_style")`.
 
 ### Примеры готовых диаграмм
 
@@ -253,19 +259,19 @@ uvx mcp-visual-paradigm --version        # Показать версию
 
 | Инструмент | Что делает |
 | :--- | :--- |
-| `build_diagram` | Строит любую из 8 диаграмм (или `batch`) за 1 вызов и рендерит в VP (или сохраняет XMI в оффлайне). |
-| `patch_diagram` | Точечные правки пакетом (`add_attribute`, `add_method`, `add_column`, `add_relation`, `add_note`, `set_doc`, `remove`, `clear`). |
+| `build_diagram` | Строит любую из 8 диаграмм (или `batch`) за 1 вызов и рендерит в VP (сохраняет ручную раскладку при `preserve_layout=true`, или пишет XMI в оффлайне). |
+| `patch_diagram` | Точечные правки пакетом (`add_attribute`, `add_method`, `add_column`, `add_relation`, `add_note`, `set_doc`, `remove`, `clear`, `undo`). |
 | `scan_codebase` | Локально парсит Python, C#, TypeScript, Prisma или SQL в `class`, `erd` или `component` диаграмму. |
-| `project_memory` | Работа с графом проекта (`summary`, `query`, `impact`, `sync_vp`, `clear`) и профилем стиля (`set_style`, `learn_style`). |
+| `project_memory` | Работа с графом проекта (`summary`, `query`, `impact`, `remember`, `tasks`, `timeline`, `sync_vp`, `clear`) и профилем стиля (`set_style`, `learn_style`). |
 | `inspect_project` | Инспекция модели в памяти и/или открытых диаграмм в VP (`detailed=True` отдаёт колонки, типы, атрибуты, методы, связи и геометрию). |
-| `layout_diagram` | Повторная раскладка в VP (`auto`, `hierarchical`, `orthogonal`, `tree`, `organic`, `route_only`) и смена стиля стрелок (`rectilinear`, `round_rectilinear`, `oblique`, `curved`). |
-| `export_diagram` | Синхронизация в VP (`live`), экспорт автономного XMI 2.1 (`xmi`) или сохранение картинки (`png`). |
+| `layout_diagram` | Повторная раскладка в VP (`auto`, `hierarchical`, `orthogonal`, `tree`, `organic`, `route_only`) и смена стиля стрелок (`rectilinear`, `straight`, `curved`). |
+| `export_diagram` | Синхронизация в VP (`live`), экспорт автономного XMI 2.1 (`xmi`) или выгрузка картинки (`png`, с флагом `return_image` или по тумблеру AI Vision). |
 | `read_requirements` | Читает файлы ТЗ (`.docx`, `.md`, `.txt`, `.json`) в Markdown. |
 | `get_blueprint` | Возвращает эталонный пример спецификации для выбранного типа диаграммы. |
 
 ### MCP Resources и Prompts
 
-- **Resources**: `vp://dsl-guide` (справка по компактному синтаксису), `vp://style-profile` (профиль стиля), `vp://architecture-graph` (граф сущностей проекта).
+- **Resources**: `vp://dsl-guide` (справка по компактному синтаксису), `vp://style-profile` (профиль стиля), `vp://architecture-graph` (граф сущностей проекта), `vp://work-log` (задачи и история работы).
 - **Prompts**: `spec_to_architecture`, `code_to_diagrams`, `vp_to_code`, `audit_diagram`.
 
 <details>
@@ -334,7 +340,7 @@ uvx mcp-visual-paradigm --version        # Показать версию
 ## Частые проблемы
 
 - **Плагин не появился в Visual Paradigm**: полностью перезапусти Visual Paradigm после `install-plugin`. Проверь, что в `%APPDATA%\VisualParadigm\plugins\com.mcp.visualparadigm` лежат `plugin.xml` и `lib/mcp-plugin.jar`.
-- **Live Sync не отвечает на `127.0.0.1:19842`**: открой вкладку **MCP** в Visual Paradigm и нажми **Connect**. Можно проверить вручную в браузере по адресу `http://127.0.0.1:19842/health`.
+- **Live Sync не отвечает на `127.0.0.1:19842`**: открой вкладку **MCP** в Visual Paradigm и нажми **Connect**. Можно проверить вручную в браузере по адресу `http://127.0.0.1:19842/health`. Если порт `19842` занят другим приложением, задай переменную `VP_MCP_PORT` для Visual Paradigm и MCP-клиента.
 - **Правки после обновления плагина не применяются**: Visual Paradigm держит JAR в памяти до полного закрытия — после обновления плагина всегда перезапускай программу.
 - **Стрелки, которые рисую руками, стали квадратными (90°)**: плагин выставляет стиль `Rectilinear` только для сгенерированной диаграммы (на остальные проекты это не влияет). Вернуть обычные линии можно через ПКМ по фону диаграммы -> `Connectors -> Style -> Oblique`.
 - **Работа без запущенного Visual Paradigm**: если VP закрыт, `build_diagram` автоматически сохранит `.xmi` файл — его можно потом импортировать через `Project -> Import -> XMI...`.
