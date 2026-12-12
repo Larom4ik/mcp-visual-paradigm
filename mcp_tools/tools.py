@@ -15,7 +15,9 @@ Exposes 9 focused tools + 3 MCP Resources + 4 MCP Prompts:
 
 import json
 import os
-from typing import Any, Optional
+from typing import Annotated, Any, Literal, Optional
+
+from pydantic import Field
 
 from core.blueprints import get_architecture_blueprint as _get_blueprint_dict
 from core.code_scanner import scan_codebase_to_spec
@@ -808,8 +810,17 @@ Pass these shorthands directly inside `build_diagram(diagram_type, spec)`:
 # 9 Focused MCP Tools (Lean Schemas)
 # ---------------------------------------------------------
 
-def read_requirements(filepath: str) -> str:
-    """Read a specification file (.docx, .md, .txt, .json) as Markdown."""
+def read_requirements(
+    filepath: Annotated[
+        str,
+        Field(description="Absolute or relative path to a local requirements file (.docx, .md, .txt, or .json)."),
+    ],
+) -> str:
+    """Parse a local requirements specification file (.docx, .md, .txt, or .json) into structured Markdown text.
+
+    Use before `build_diagram` when starting from a specification document; do not use for source code repositories (use `scan_codebase` instead).
+    Read-only local file access with no side effects. Returns extracted Markdown content and character count, or an error if the file cannot be read.
+    """
     try:
         content = RequirementsDocReader.read_document(filepath)
         return f"Read '{filepath}' ({len(content)} chars):\n\n{content}"
@@ -818,15 +829,41 @@ def read_requirements(filepath: str) -> str:
 
 
 def build_diagram(
-    diagram_type: str,
-    spec: dict[str, Any],
-    mode: str = "append",
-    diagram_name: str = "",
-    layout: str = "auto",
-    connector_style: str = "",
-    export_path: str = "",
+    diagram_type: Annotated[
+        Literal["class", "erd", "use_case", "state", "activity", "deployment", "component", "sequence", "batch"],
+        Field(description="Target diagram type, or 'batch' to populate multiple diagram types from one spec dict."),
+    ],
+    spec: Annotated[
+        dict[str, Any],
+        Field(description="Diagram specification dict using compact 1-line DSL (read vp://dsl-guide or call get_blueprint first for exact keys)."),
+    ],
+    mode: Annotated[
+        Literal["append", "replace"],
+        Field(description="'append' merges into the current in-memory model; 'replace' clears in-memory state first before building."),
+    ] = "append",
+    diagram_name: Annotated[
+        str,
+        Field(description="Optional custom diagram title in Visual Paradigm; ignored when diagram_type='batch'."),
+    ] = "",
+    layout: Annotated[
+        Literal["auto", "hierarchical", "orthogonal", "tree", "organic", "route_only"],
+        Field(description="Visual Paradigm layout algorithm; 'auto' inherits the user's saved style profile."),
+    ] = "auto",
+    connector_style: Annotated[
+        Literal["", "rectilinear", "straight", "curved"],
+        Field(description="Connector routing style; empty string inherits the saved style profile (default 'rectilinear')."),
+    ] = "",
+    export_path: Annotated[
+        str,
+        Field(description="Optional file path to also save a standalone XMI 2.1 export (.xmi extension added if omitted)."),
+    ] = "",
 ) -> str:
-    """Build a UML/ERD diagram ('class','erd','use_case','state','activity','deployment','component','sequence','batch') in one call using compact DSL (see vp://dsl-guide) and render natively in VP."""
+    """Build a complete UML or ER diagram in one call and render it natively in Visual Paradigm (or save standalone XMI 2.1 if VP is offline).
+
+    Use to create or regenerate full diagrams from a spec; use `patch_diagram` for small incremental edits, and `scan_codebase` for local source code repositories.
+    Side effects: mutates in-memory model (`mode='replace'` clears prior state), updates `.vp-mcp/architecture_graph.json`, renders into an open Visual Paradigm project via 127.0.0.1:19842 (replacing matching diagrams), or writes a `.xmi` file when offline or `export_path` is set.
+    Returns sync status, graph counts, automatic Geometry Audit (overlaps and out_of_parent), linter summary, and warnings.
+    """
     try:
         if not isinstance(spec, dict):
             return "ERROR: 'spec' must be a dict."
@@ -893,12 +930,29 @@ def build_diagram(
 
 
 def patch_diagram(
-    ops: list[dict[str, Any]],
-    sync: bool = True,
-    layout: str = "auto",
-    connector_style: str = "",
+    ops: Annotated[
+        list[dict[str, Any]],
+        Field(description="Ordered list of edit operations; each dict requires 'op' in {'add_attribute','add_method','add_column','add_relation','add_note','set_doc','remove','clear'} plus target fields."),
+    ],
+    sync: Annotated[
+        bool,
+        Field(description="When true (default), re-renders touched diagrams in Visual Paradigm immediately after applying edits."),
+    ] = True,
+    layout: Annotated[
+        Literal["auto", "hierarchical", "orthogonal", "tree", "organic", "route_only"],
+        Field(description="Visual Paradigm layout algorithm applied when sync=true."),
+    ] = "auto",
+    connector_style: Annotated[
+        Literal["", "rectilinear", "straight", "curved"],
+        Field(description="Connector routing style when sync=true; empty string uses saved style profile."),
+    ] = "",
 ) -> str:
-    """Apply incremental edits in one batch call: op in {add_attribute, add_method, add_column, add_relation, add_note, set_doc, remove, clear}."""
+    """Apply one or more incremental edits (add attributes, methods, columns, relations, notes, documentation, or remove/clear elements) to the current in-memory model.
+
+    Use for targeted changes to an existing model; use `build_diagram` when creating a new diagram from scratch.
+    Side effects: modifies in-memory state (`op='remove'` deletes an element and its relations; `op='clear'` resets the entire model), updates `.vp-mcp/architecture_graph.json`, and re-renders touched diagrams in Visual Paradigm via 127.0.0.1:19842 when `sync=true`.
+    Returns applied operations, warnings, and Live Sync / Geometry Audit output.
+    """
     try:
         prof = style_memory.load()
         eff_conn = connector_style or prof.get("connector_style", "rectilinear")
@@ -1023,11 +1077,25 @@ def patch_diagram(
 
 
 def layout_diagram(
-    diagram_name: str = "",
-    layout: str = "auto",
-    connector_style: str = "rectilinear",
+    diagram_name: Annotated[
+        str,
+        Field(description="Exact title of an open Visual Paradigm diagram to re-layout; empty targets the active diagram."),
+    ] = "",
+    layout: Annotated[
+        Literal["auto", "hierarchical", "orthogonal", "tree", "organic", "route_only"],
+        Field(description="Visual Paradigm layout algorithm; 'route_only' reroutes connectors without moving shapes."),
+    ] = "auto",
+    connector_style: Annotated[
+        Literal["rectilinear", "straight", "curved"],
+        Field(description="Connector routing style applied to all connectors on the diagram."),
+    ] = "rectilinear",
 ) -> str:
-    """Re-layout an open VP diagram ('auto','hierarchical','orthogonal','tree','organic','route_only') and return geometry audit."""
+    """Re-layout shapes and reroute connectors on an open Visual Paradigm diagram without altering its model elements.
+
+    Use to fix overlapping shapes or tangled connectors flagged by Geometry Audit; do not use to add or edit model elements (use `patch_diagram` or `build_diagram`).
+    Prerequisite: requires Visual Paradigm Live Sync on 127.0.0.1:19842. Side effects: updates visual bounds and connector routing in the open diagram.
+    Returns the laid-out diagram title and updated Geometry Audit (overlaps, out_of_parent, bounds).
+    """
     res = layout_in_visual_paradigm(diagram_name=diagram_name or None, layout=layout, connector_style=connector_style)
     if not res:
         return "ERROR: Visual Paradigm Live Sync server is not reachable at http://127.0.0.1:19842."
@@ -1038,8 +1106,26 @@ def layout_diagram(
     return f"ERROR: {res.get('error', 'Layout failed')}"
 
 
-def inspect_project(source: str = "auto", diagram_name: str = "", detailed: bool = False) -> str:
-    """Inspect in-memory model and/or live open VP diagrams. Set detailed=True (or pass diagram_name) for columns, attributes, methods, connectors, and geometry audit."""
+def inspect_project(
+    source: Annotated[
+        Literal["auto", "memory", "vp"],
+        Field(description="'vp' reads open diagrams from Visual Paradigm (127.0.0.1:19842); 'memory' reads in-memory state; 'auto' inspects both."),
+    ] = "auto",
+    diagram_name: Annotated[
+        str,
+        Field(description="Optional diagram title filter; providing a name automatically enables detailed shape and connector output."),
+    ] = "",
+    detailed: Annotated[
+        bool,
+        Field(description="When true, includes columns (types, PK/FK/UQ), attributes, methods, parent containers, and connectors (capped at 40 shapes and 35 connectors per diagram)."),
+    ] = False,
+) -> str:
+    """Inspect elements, relations, and geometry audits from the in-memory model and/or live open Visual Paradigm diagrams.
+
+    Use before generating code from VP diagrams (`detailed=true`) or auditing layout issues; use `project_memory` instead to search cross-session history, decisions, or task checklists.
+    Read-only inspection with no side effects; requires Visual Paradigm Live Sync on 127.0.0.1:19842 when reading live VP diagrams.
+    Returns a compact summary or detailed schema dump with per-diagram overlap and containment audit counts.
+    """
     lines: list[str] = []
     src = (source or "auto").strip().lower()
     show_deep = detailed or bool(diagram_name.strip())
@@ -1101,13 +1187,33 @@ def inspect_project(source: str = "auto", diagram_name: str = "", detailed: bool
 
 
 def export_diagram(
-    format: str = "live",
-    diagram_name: str = "",
-    filepath: str = "",
-    layout: str = "auto",
-    connector_style: str = "rectilinear",
+    format: Annotated[
+        Literal["live", "xmi", "png"],
+        Field(description="'live' renders populated diagrams natively into VP; 'xmi' writes standalone XMI 2.1; 'png' captures an open VP diagram as an image."),
+    ] = "live",
+    diagram_name: Annotated[
+        str,
+        Field(description="Target VP diagram title when format='png'; empty exports the active diagram."),
+    ] = "",
+    filepath: Annotated[
+        str,
+        Field(description="Optional output file path for format='xmi' or format='png'; defaults to a file in the current working directory."),
+    ] = "",
+    layout: Annotated[
+        Literal["auto", "hierarchical", "orthogonal", "tree", "organic", "route_only"],
+        Field(description="Layout mode applied when format='live'."),
+    ] = "auto",
+    connector_style: Annotated[
+        Literal["rectilinear", "straight", "curved"],
+        Field(description="Connector routing style applied when format='live'."),
+    ] = "rectilinear",
 ) -> str:
-    """Export or sync diagrams: format='live' (VP native render), 'xmi' (standalone XMI 2.1), or 'png' (VP image)."""
+    """Sync the current model to Visual Paradigm (`live`), write a standalone XMI 2.1 file (`xmi`), or export an open VP diagram to a PNG image (`png`).
+
+    Use when you need a standalone file artifact or explicit re-sync; prefer `build_diagram` for initial creation (which already syncs automatically).
+    Side effects: writes a local `.xmi` or `.png` file, or renders into an open Visual Paradigm project (`live` and `png` require VP Live Sync on 127.0.0.1:19842).
+    Returns the exported file path or Live Sync / Geometry Audit result.
+    """
     fmt = (format or "live").strip().lower()
     if fmt == "live":
         return _sync_or_export(None, layout=layout, connector_style=connector_style)
@@ -1128,20 +1234,53 @@ def export_diagram(
     return f"ERROR: Unknown format '{format}'. Use 'live', 'xmi', or 'png'."
 
 
-def get_blueprint(diagram_type: str, domain: str = "enterprise") -> str:
-    """Return a canonical reference spec for any diagram type."""
+def get_blueprint(
+    diagram_type: Annotated[
+        Literal["class", "erd", "use_case", "state", "activity", "deployment", "component", "sequence"],
+        Field(description="Diagram type to fetch a canonical reference JSON specification for."),
+    ],
+    domain: Annotated[
+        str,
+        Field(description="Example domain theme used for sample entity names (default 'enterprise')."),
+    ] = "enterprise",
+) -> str:
+    """Return a canonical example JSON specification for any of the 8 supported UML/ERD diagram types.
+
+    Use when you need a complete reference payload for `build_diagram`; read the `vp://dsl-guide` resource instead for compact 1-line syntax shorthands.
+    Read-only in-memory lookup with no side effects or Visual Paradigm dependency. Returns formatted JSON ready to adapt for `build_diagram`.
+    """
     bp = _get_blueprint_dict(diagram_type, domain=domain)
     return json.dumps(bp, ensure_ascii=False, indent=2)
 
 
 def scan_codebase(
-    path: str,
-    diagram_type: str = "class",
-    diagram_name: str = "",
-    mode: str = "append",
-    max_files: int = 60,
+    path: Annotated[
+        str,
+        Field(description="Local directory or source file path to parse (Python, C#, TypeScript/JS, Prisma, or SQL DDL)."),
+    ],
+    diagram_type: Annotated[
+        Literal["class", "erd", "component"],
+        Field(description="Architecture diagram type to extract from the codebase."),
+    ] = "class",
+    diagram_name: Annotated[
+        str,
+        Field(description="Optional custom diagram title in Visual Paradigm."),
+    ] = "",
+    mode: Annotated[
+        Literal["append", "replace"],
+        Field(description="'append' merges into the current model; 'replace' clears in-memory state first."),
+    ] = "append",
+    max_files: Annotated[
+        int,
+        Field(ge=1, le=500, description="Maximum number of source files to scan (1-500, default 60)."),
+    ] = 60,
 ) -> str:
-    """Reverse-engineer a local codebase folder/file (Python, C#, TypeScript, Prisma, SQL) into a 'class', 'erd', or 'component' diagram in VP with near-zero LLM tokens."""
+    """Reverse-engineer a local codebase folder or file (Python, C#, TypeScript/JS, Prisma, SQL) into a Class, ERD, or Component diagram in Visual Paradigm with near-zero LLM tokens.
+
+    Use instead of reading source files into context before `build_diagram`; for Word/Markdown specifications use `read_requirements` instead.
+    Side effects: reads local source files, updates in-memory state (`mode='replace'` clears prior state), updates `.vp-mcp/architecture_graph.json`, and renders into Visual Paradigm via 127.0.0.1:19842 (or writes `.xmi` if offline).
+    Returns file scan statistics, Live Sync status, and automatic Geometry Audit.
+    """
     try:
         spec, stats = scan_codebase_to_spec(path, diagram_type=diagram_type, max_files=max_files)
         dname = diagram_name or f"{spec.get('project_name', 'Codebase')} ({diagram_type.upper()})"
@@ -1152,13 +1291,28 @@ def scan_codebase(
 
 
 def project_memory(
-    action: str = "summary",
-    target: str = "",
-    data: Optional[dict[str, Any]] = None,
-    scope: str = "global",
+    action: Annotated[
+        Literal["summary", "query", "impact", "remember", "tasks", "timeline", "set_style", "learn_style", "sync_vp", "clear"],
+        Field(description="Operation: read ('summary','query','impact','timeline'), write ('remember','tasks','set_style'), VP sync ('learn_style','sync_vp'), or reset ('clear')."),
+    ] = "summary",
+    target: Annotated[
+        str,
+        Field(description="Search text for 'query', entity name for 'impact'/'timeline', status filter for 'tasks', diagram filter for 'learn_style'/'sync_vp', or plain note for 'remember'."),
+    ] = "",
+    data: Annotated[
+        Optional[dict[str, Any]],
+        Field(description="Structured payload for 'set_style' ({'language','db_dialect','add_rule'}), 'remember' ({'content','category','entity','supersede'}), or 'tasks' ({'add'/'pending'/'done'/'skipped': [...]})."),
+    ] = None,
+    scope: Annotated[
+        Literal["global", "project"],
+        Field(description="Where to persist style updates for 'set_style'/'learn_style'/'remember': 'global' (~/.vp-mcp/style_profile.json) or 'project' (.vp-mcp/style_profile.json)."),
+    ] = "global",
 ) -> str:
-    """Manage persistent Architecture Graph, episodic work log, tasks, and User Style Memory.
-    action: 'summary' | 'query' | 'impact' | 'remember' | 'tasks' | 'timeline' | 'set_style' | 'learn_style' | 'sync_vp' | 'clear'.
+    """Query or update the persistent JSON Architecture Knowledge Graph, episodic work log, task checklist, and user style profile.
+
+    Use `summary` at session start to load conventions and done/pending tasks, `query`/`impact`/`timeline` for cross-diagram lookup and history, `remember`/`tasks` to save decisions and progress, and `sync_vp`/`learn_style` to ingest manual VP edits; use `inspect_project` for live shape details.
+    Side effects: read-only for `summary`/`query`/`impact`/`timeline`; writes to `.vp-mcp/architecture_graph.json` or `style_profile.json` for mutating actions (`clear` wipes the project graph; `learn_style`/`sync_vp` require VP Live Sync on 127.0.0.1:19842).
+    Returns a compact text report tailored to the selected action.
     """
     act = (action or "summary").strip().lower()
     if act == "summary":
@@ -1295,20 +1449,45 @@ def project_memory(
     )
 
 
+def _make_annotations(
+    title: str,
+    *,
+    read_only: bool = False,
+    destructive: bool = False,
+    idempotent: bool = False,
+    open_world: bool = False,
+) -> Any:
+    try:
+        from mcp.types import ToolAnnotations
+        return ToolAnnotations.model_validate({
+            "title": title,
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": idempotent,
+            "openWorldHint": open_world,
+        })
+    except Exception:
+        return None
+
+
 def register_all_tools(mcp: Any) -> None:
-    """Register the 9 focused MCP tools, 3 MCP Resources, and 4 MCP Prompts."""
-    for fn in (
-        read_requirements,
-        build_diagram,
-        patch_diagram,
-        layout_diagram,
-        inspect_project,
-        export_diagram,
-        get_blueprint,
-        scan_codebase,
-        project_memory,
-    ):
-        mcp.tool()(fn)
+    """Register the 9 focused MCP tools, 4 MCP Resources, and 4 MCP Prompts."""
+    tool_specs = (
+        (read_requirements, _make_annotations("Read Requirements Document", read_only=True, idempotent=True)),
+        (build_diagram, _make_annotations("Build UML or ER Diagram", destructive=True)),
+        (patch_diagram, _make_annotations("Patch Diagram Model", destructive=True)),
+        (layout_diagram, _make_annotations("Auto-Layout VP Diagram", idempotent=True)),
+        (inspect_project, _make_annotations("Inspect Project and VP Diagrams", read_only=True, idempotent=True)),
+        (export_diagram, _make_annotations("Export or Sync Diagram", idempotent=True)),
+        (get_blueprint, _make_annotations("Get Diagram Spec Blueprint", read_only=True, idempotent=True)),
+        (scan_codebase, _make_annotations("Scan Codebase to Diagram", destructive=True)),
+        (project_memory, _make_annotations("Manage Project Graph & Style Memory", destructive=True)),
+    )
+    for fn, ann in tool_specs:
+        try:
+            mcp.tool(annotations=ann)(fn)
+        except TypeError:
+            mcp.tool()(fn)
 
     # Register MCP Resources (zero-overhead on-demand reference context)
     if hasattr(mcp, "resource"):
