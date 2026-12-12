@@ -1,0 +1,12 @@
+.git/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.vp-mcp/
+dist/
+build/
+*.egg-info/
+plugin/bin/
+plugin/dist/
+assets/
