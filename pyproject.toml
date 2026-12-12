@@ -78,3 +78,7 @@ only-include = [
 "plugin/plugin.xml" = "mcp_visual_paradigm_plugin/plugin.xml"
 "plugin/lib/mcp-plugin.jar" = "mcp_visual_paradigm_plugin/lib/mcp-plugin.jar"
 "plugin/icons" = "mcp_visual_paradigm_plugin/icons"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
