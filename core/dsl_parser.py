@@ -286,7 +286,7 @@ def parse_state_item(item: Any) -> dict[str, Any]:
     if bm:
         body = bm.group(1)
         raw = raw[: bm.start()].strip()
-        for part in body.split("/"):
+        for part in re.split(r"[/;]", body):
             part = part.strip()
             if part.lower().startswith("entry:"):
                 entry = part[6:].strip()

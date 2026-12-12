@@ -343,9 +343,9 @@ public class MCPPlugin implements VPPlugin {
         ensureIconsLoaded();
         System.out.println("[MCP Plugin] Loaded: " + (info != null ? info.getPluginId() : "com.mcp.visualparadigm"));
 
-        // Auto-start Live Sync HTTP Server on background thread
+        int port = MCPSyncServer.resolvePort();
         try {
-            MCPSyncServer.getInstance().start(MCPSyncServer.DEFAULT_PORT);
+            MCPSyncServer.getInstance().start(port);
         } catch (Exception e) {
             System.err.println("[MCP Plugin] Failed to start Live Sync server: " + e.getMessage());
             e.printStackTrace();
@@ -361,7 +361,7 @@ public class MCPPlugin implements VPPlugin {
         try {
             if (ApplicationManager.instance() != null && ApplicationManager.instance().getViewManager() != null) {
                 ApplicationManager.instance().getViewManager().showMessage(
-                        "MCP Visual Paradigm Live Sync v" + MCPSyncServer.PROTOCOL_VERSION + " is active (port " + MCPSyncServer.DEFAULT_PORT + ")."
+                        "MCP Visual Paradigm Live Sync v" + MCPSyncServer.PROTOCOL_VERSION + " is active (port " + port + ")."
                 );
             }
         } catch (Throwable ignored) {}

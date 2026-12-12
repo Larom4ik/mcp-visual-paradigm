@@ -19,6 +19,14 @@ from typing import Annotated, Any, Literal, Optional
 
 from pydantic import Field
 
+try:
+    from mcp.server.fastmcp.exceptions import ToolError as _MCPToolError
+except ImportError:
+    try:
+        from mcp.server.mcpserver.exceptions import ToolError as _MCPToolError
+    except ImportError:
+        _MCPToolError = RuntimeError
+
 from core.blueprints import get_architecture_blueprint as _get_blueprint_dict
 from core.code_scanner import scan_codebase_to_spec
 from core.doc_reader import RequirementsDocReader
@@ -81,6 +89,7 @@ from core.state import state
 from exporters.native_payload import (
     check_vp_bridge,
     export_vp_image,
+    get_vp_bridge_url,
     import_xmi_in_vp,
     inspect_vp_project,
     layout_in_visual_paradigm,
@@ -758,7 +767,7 @@ def _sync_or_export(
                 messages.append(f"Live Sync (XMI import fallback): {abs_xmi}")
                 return "\n".join(messages)
         messages.append(
-            f"Visual Paradigm bridge offline (127.0.0.1:19842). Saved standalone XMI: {abs_xmi} "
+            f"Visual Paradigm bridge offline ({get_vp_bridge_url()}). Saved standalone XMI: {abs_xmi} "
             f"(Import via Project > Import > XMI... or click Connect in VP's MCP menu)."
         )
     return "\n".join(messages)
@@ -825,7 +834,7 @@ def read_requirements(
         content = RequirementsDocReader.read_document(filepath)
         return f"Read '{filepath}' ({len(content)} chars):\n\n{content}"
     except Exception as e:
-        return f"ERROR: {e}"
+        raise _MCPToolError(str(e)) from e
 
 
 def build_diagram(
@@ -864,69 +873,66 @@ def build_diagram(
     Side effects: mutates in-memory model (`mode='replace'` clears prior state), updates `.vp-mcp/architecture_graph.json`, renders into an open Visual Paradigm project via 127.0.0.1:19842 (replacing matching diagrams), or writes a `.xmi` file when offline or `export_path` is set.
     Returns sync status, graph counts, automatic Geometry Audit (overlaps and out_of_parent), linter summary, and warnings.
     """
-    try:
-        if not isinstance(spec, dict):
-            return "ERROR: 'spec' must be a dict."
+    if not isinstance(spec, dict):
+        raise _MCPToolError("'spec' must be a dict.")
 
-        # Apply saved user style defaults when not explicitly overridden
-        prof = style_memory.load()
-        eff_layout = layout if layout and layout != "auto" else prof.get("layout_mode", "auto")
-        eff_conn = connector_style or prof.get("connector_style", "rectilinear")
+    # Apply saved user style defaults when not explicitly overridden
+    prof = style_memory.load()
+    eff_layout = layout if layout and layout != "auto" else prof.get("layout_mode", "auto")
+    eff_conn = connector_style or prof.get("connector_style", "rectilinear")
 
-        canonical = _norm_diagram_type(diagram_type)
-        proj_name = spec.get("project_name") or state.name or "ArchitectureProject"
-        if mode.strip().lower() == "replace":
-            state.clear(name=proj_name)
-        elif not state.name or state.name == "ProjectModel":
-            state.name = proj_name
+    canonical = _norm_diagram_type(diagram_type)
+    proj_name = spec.get("project_name") or state.name or "ArchitectureProject"
+    if mode.strip().lower() == "replace":
+        state.clear(name=proj_name)
+    elif not state.name or state.name == "ProjectModel":
+        state.name = proj_name
 
-        if diagram_name and canonical != "Batch":
-            state.set_diagram_name(canonical, diagram_name)
+    if diagram_name and canonical != "Batch":
+        state.set_diagram_name(canonical, diagram_name)
 
-        warnings: list[str] = []
-        if canonical == "ClassDiagram":
-            _populate_classes(spec, warnings)
-        elif canonical == "ERDiagram":
-            _populate_erd(spec, warnings)
-        elif canonical == "UseCaseDiagram":
-            _populate_use_cases(spec, warnings)
-        elif canonical == "StateDiagram":
-            _populate_states(spec, warnings)
-        elif canonical == "ActivityDiagram":
-            _populate_activity(spec, warnings)
-        elif canonical == "DeploymentDiagram":
-            _populate_deployment(spec, warnings)
-        elif canonical == "ComponentDiagram":
-            _populate_components(spec, warnings)
-        elif canonical == "SequenceDiagram":
-            _populate_sequence(spec, warnings)
-        elif canonical == "Batch":
-            _populate_classes(spec, warnings)
-            _populate_erd(spec, warnings)
-            _populate_use_cases(spec, warnings)
-            _populate_states(spec, warnings)
-            _populate_activity(spec, warnings)
-            _populate_deployment(spec, warnings)
-            _populate_components(spec, warnings)
-            _populate_sequence(spec, warnings)
-        _populate_notes(spec)
+    warnings: list[str] = []
+    if canonical == "ClassDiagram":
+        _populate_classes(spec, warnings)
+    elif canonical == "ERDiagram":
+        _populate_erd(spec, warnings)
+    elif canonical == "UseCaseDiagram":
+        _populate_use_cases(spec, warnings)
+    elif canonical == "StateDiagram":
+        _populate_states(spec, warnings)
+    elif canonical == "ActivityDiagram":
+        _populate_activity(spec, warnings)
+    elif canonical == "DeploymentDiagram":
+        _populate_deployment(spec, warnings)
+    elif canonical == "ComponentDiagram":
+        _populate_components(spec, warnings)
+    elif canonical == "SequenceDiagram":
+        _populate_sequence(spec, warnings)
+    elif canonical == "Batch":
+        _populate_classes(spec, warnings)
+        _populate_erd(spec, warnings)
+        _populate_use_cases(spec, warnings)
+        _populate_states(spec, warnings)
+        _populate_activity(spec, warnings)
+        _populate_deployment(spec, warnings)
+        _populate_components(spec, warnings)
+        _populate_sequence(spec, warnings)
+    _populate_notes(spec)
 
-        lint_report = ArchitectureLinter(state).lint(auto_fix=True)
-        target_types = None if canonical == "Batch" else [canonical]
-        g_stats = arch_graph.sync_from_state(state, action_note=f"build {canonical}", diagram_types=target_types)
-        sync_msg = _sync_or_export(target_types, layout=eff_layout, connector_style=eff_conn, export_path=export_path)
+    lint_report = ArchitectureLinter(state).lint(auto_fix=True)
+    target_types = None if canonical == "Batch" else [canonical]
+    g_stats = arch_graph.sync_from_state(state, action_note=f"build {canonical}", diagram_types=target_types)
+    sync_msg = _sync_or_export(target_types, layout=eff_layout, connector_style=eff_conn, export_path=export_path)
 
-        out = [
-            f"OK [{canonical}] Project='{state.name}' | Graph(nodes={g_stats['nodes']}, cross_links={g_stats['cross_links']})",
-            sync_msg,
-        ]
-        if lint_report.fixed_count or lint_report.error_count:
-            out.append(f"Linter: errors={lint_report.error_count}, warnings={lint_report.warning_count}, auto_fixed={lint_report.fixed_count}")
-        if warnings:
-            out.append("Notes: " + "; ".join(warnings[:6]))
-        return "\n".join(out)
-    except Exception as e:
-        return f"ERROR: {e}"
+    out = [
+        f"OK [{canonical}] Project='{state.name}' | Graph(nodes={g_stats['nodes']}, cross_links={g_stats['cross_links']})",
+        sync_msg,
+    ]
+    if lint_report.fixed_count or lint_report.error_count:
+        out.append(f"Linter: errors={lint_report.error_count}, warnings={lint_report.warning_count}, auto_fixed={lint_report.fixed_count}")
+    if warnings:
+        out.append("Notes: " + "; ".join(warnings[:6]))
+    return "\n".join(out)
 
 
 def patch_diagram(
@@ -1072,8 +1078,10 @@ def patch_diagram(
         if sync and applied:
             res_lines.append(_sync_or_export(list(touched) if touched else None, layout=layout, connector_style=eff_conn))
         return "\n".join(res_lines)
+    except _MCPToolError:
+        raise
     except Exception as e:
-        return f"ERROR: {e}"
+        raise _MCPToolError(str(e)) from e
 
 
 def layout_diagram(
@@ -1098,12 +1106,12 @@ def layout_diagram(
     """
     res = layout_in_visual_paradigm(diagram_name=diagram_name or None, layout=layout, connector_style=connector_style)
     if not res:
-        return "ERROR: Visual Paradigm Live Sync server is not reachable at http://127.0.0.1:19842."
+        raise _MCPToolError(f"Visual Paradigm Live Sync server is not reachable at {get_vp_bridge_url()}.")
     if res.get("success"):
         aud = res.get("audit") or {}
         aud_str = f" | audit: overlaps={aud.get('overlaps', 0)}, out_of_parent={aud.get('out_of_parent', 0)}, bounds={aud.get('bounds', '')}" if aud else ""
         return f"OK: Laid out '{res.get('diagram', 'active diagram')}' (layout={layout}, connectors={connector_style}){aud_str}"
-    return f"ERROR: {res.get('error', 'Layout failed')}"
+    raise _MCPToolError(res.get("error", "Layout failed"))
 
 
 def inspect_project(
@@ -1181,7 +1189,7 @@ def inspect_project(
                     if preview:
                         lines.append(f"      ({preview})")
         elif src == "vp":
-            lines.append("Visual Paradigm Live Sync not reachable at http://127.0.0.1:19842.")
+            raise _MCPToolError(f"Visual Paradigm Live Sync is not reachable at {get_vp_bridge_url()}.")
 
     return "\n".join(lines) if lines else "Project is empty."
 
@@ -1227,11 +1235,11 @@ def export_diagram(
         target = os.path.abspath(filepath) if filepath else os.path.abspath(f"{state.name}_{(diagram_name or 'diagram').replace(' ', '_')}.png")
         res = export_vp_image(diagram_name=diagram_name or None, output_path=target)
         if not res:
-            return "ERROR: Visual Paradigm Live Sync plugin is not running on 127.0.0.1:19842."
+            raise _MCPToolError(f"Visual Paradigm Live Sync plugin is not running at {get_vp_bridge_url()}.")
         if res.get("success"):
             return f"Exported PNG '{res.get('diagram')}': {res.get('image_path')}"
-        return f"ERROR: {res.get('error', 'PNG export failed')}"
-    return f"ERROR: Unknown format '{format}'. Use 'live', 'xmi', or 'png'."
+        raise _MCPToolError(res.get("error", "PNG export failed"))
+    raise _MCPToolError(f"Unknown format '{format}'. Use 'live', 'xmi', or 'png'.")
 
 
 def get_blueprint(
@@ -1286,8 +1294,10 @@ def scan_codebase(
         dname = diagram_name or f"{spec.get('project_name', 'Codebase')} ({diagram_type.upper()})"
         res = build_diagram(diagram_type=diagram_type, spec=spec, mode=mode, diagram_name=dname)
         return f"Scanned '{path}' {stats}\n{res}"
+    except _MCPToolError:
+        raise
     except Exception as e:
-        return f"ERROR: {e}"
+        raise _MCPToolError(str(e)) from e
 
 
 def project_memory(
@@ -1355,7 +1365,7 @@ def project_memory(
         payload = data if isinstance(data, dict) else {}
         content = str(payload.get("content") or target or "").strip()
         if not content:
-            return "ERROR: pass observation text in 'target' or data={'content': '...', 'category': 'decision|correction|fact', 'entity': '...'}."
+            raise _MCPToolError("Pass observation text in 'target' or data={'content': '...', 'category': 'decision|correction|fact', 'entity': '...'}.")
         category = str(payload.get("category", "decision")).strip().lower()
         entity = str(payload.get("entity") or (target if payload.get("content") else "")).strip()
         supersede = bool(payload.get("supersede", False))
@@ -1420,19 +1430,19 @@ def project_memory(
         return "\n".join(arch_graph.timeline(entity_name=target))
     if act == "set_style":
         if not isinstance(data, dict):
-            return "ERROR: pass 'data' dict (e.g. {'language':'ru','db_dialect':'postgresql','add_rule':'...'})."
+            raise _MCPToolError("Pass 'data' dict (e.g. {'language':'ru','db_dialect':'postgresql','add_rule':'...'}).")
         style_memory.update(data, scope=scope)
         return "Saved Style Profile:\n" + style_memory.to_compact_text()
     if act == "learn_style":
         vp_data = inspect_vp_project(diagram_name=target or None)
         if not vp_data or not vp_data.get("success"):
-            return "ERROR: Visual Paradigm Live Sync is not reachable at http://127.0.0.1:19842."
+            raise _MCPToolError(f"Visual Paradigm Live Sync is not reachable at {get_vp_bridge_url()}.")
         _, findings = style_memory.learn_from_vp_project(vp_data, scope=scope)
         return "Learned style from Visual Paradigm (" + ", ".join(findings) + "):\n" + style_memory.to_compact_text()
     if act == "sync_vp":
         vp_data = inspect_vp_project(diagram_name=target or None)
         if not vp_data or not vp_data.get("success"):
-            return "ERROR: Visual Paradigm Live Sync is not reachable at http://127.0.0.1:19842."
+            raise _MCPToolError(f"Visual Paradigm Live Sync is not reachable at {get_vp_bridge_url()}.")
         stats = arch_graph.sync_from_vp_project(vp_data)
         drift_lines = stats.get("drift") or []
         drift_msg = ("\nDetected manual VP edits:\n  " + "\n  ".join(drift_lines[:12])) if drift_lines else ""
@@ -1443,8 +1453,8 @@ def project_memory(
     if act == "clear":
         arch_graph.clear()
         return "Cleared project Architecture Knowledge Graph."
-    return (
-        f"ERROR: Unknown action '{action}'. Use summary, query, impact, remember, tasks, timeline, "
+    raise _MCPToolError(
+        f"Unknown action '{action}'. Use summary, query, impact, remember, tasks, timeline, "
         "set_style, learn_style, sync_vp, or clear."
     )
 

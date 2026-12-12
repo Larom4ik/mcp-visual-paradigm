@@ -5,6 +5,7 @@ Java plugin's POST /render endpoint, bypassing XMI import completely in Live Syn
 """
 
 import json
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,7 +31,24 @@ from exporters.layout_engine import (
 )
 from exporters.xmi_builder import XMIBuilder
 
-VP_BRIDGE_URL = "http://127.0.0.1:19842"
+DEFAULT_VP_PORT = 19842
+
+
+def get_vp_bridge_url() -> str:
+    host = (os.environ.get("VP_MCP_HOST") or "127.0.0.1").strip() or "127.0.0.1"
+    raw_port = (os.environ.get("VP_MCP_PORT") or "").strip()
+    port = DEFAULT_VP_PORT
+    if raw_port:
+        try:
+            parsed = int(raw_port)
+            if 1 <= parsed <= 65535:
+                port = parsed
+        except ValueError:
+            pass
+    return f"http://{host}:{port}"
+
+
+VP_BRIDGE_URL = get_vp_bridge_url()
 
 
 def _bounds_dict(p: Optional[NodePlacement]) -> dict[str, int]:
@@ -540,7 +558,7 @@ def _http_json(
     payload: Optional[dict[str, Any]] = None,
     timeout: float = 10.0,
 ) -> Optional[dict[str, Any]]:
-    url = f"{VP_BRIDGE_URL}{path}"
+    url = f"{get_vp_bridge_url()}{path}"
     data_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json; charset=UTF-8"} if data_bytes is not None else {}
     req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)

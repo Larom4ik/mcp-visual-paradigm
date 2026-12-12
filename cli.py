@@ -86,22 +86,23 @@ def uninstall_plugin(target_dir: str | None = None) -> int:
 
 
 def check_status() -> int:
-    from exporters.native_payload import check_vp_bridge
+    from exporters.native_payload import check_vp_bridge, get_vp_bridge_url
 
     dest = _vp_plugins_root() / PLUGIN_ID
     jar_ok = (dest / "lib" / "mcp-plugin.jar").exists()
     print(f"mcp-visual-paradigm v{__version__}")
     print(f"  Plugin installed : {'YES' if jar_ok else 'NO'} ({dest})")
 
+    bridge_url = get_vp_bridge_url()
     bridge = check_vp_bridge()
     if bridge:
         print(
-            f"  VP Live Sync     : CONNECTED (http://127.0.0.1:19842 | "
+            f"  VP Live Sync     : CONNECTED ({bridge_url} | "
             f"project='{bridge.get('project', '')}', diagrams={bridge.get('diagram_count', 0)}, "
             f"java={bridge.get('java', '')})"
         )
     else:
-        print("  VP Live Sync     : OFFLINE (start Visual Paradigm and click MCP -> Connect; offline XMI mode still works)")
+        print(f"  VP Live Sync     : OFFLINE (start Visual Paradigm and click MCP -> Connect on {bridge_url}; offline XMI mode still works)")
     return 0
 
 

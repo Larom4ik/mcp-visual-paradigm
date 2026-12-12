@@ -39,6 +39,22 @@ public class MCPSyncServer {
     public static final int DEFAULT_PORT = 19842;
     public static final String PROTOCOL_VERSION = "2.0";
 
+    public static int resolvePort() {
+        String raw = System.getenv("VP_MCP_PORT");
+        if (raw == null || raw.trim().isEmpty()) {
+            raw = System.getProperty("vp.mcp.port");
+        }
+        if (raw != null && !raw.trim().isEmpty()) {
+            try {
+                int p = Integer.parseInt(raw.trim());
+                if (p >= 1 && p <= 65535) {
+                    return p;
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        return DEFAULT_PORT;
+    }
+
     private static MCPSyncServer instance;
 
     private ServerSocket serverSocket;
