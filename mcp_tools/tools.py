@@ -875,8 +875,8 @@ def build_diagram(
         _populate_notes(spec)
 
         lint_report = ArchitectureLinter(state).lint(auto_fix=True)
-        g_stats = arch_graph.sync_from_state(state, action_note=f"build {canonical}")
         target_types = None if canonical == "Batch" else [canonical]
+        g_stats = arch_graph.sync_from_state(state, action_note=f"build {canonical}", diagram_types=target_types)
         sync_msg = _sync_or_export(target_types, layout=eff_layout, connector_style=eff_conn, export_path=export_path)
 
         out = [
@@ -1157,21 +1157,37 @@ def project_memory(
     data: Optional[dict[str, Any]] = None,
     scope: str = "global",
 ) -> str:
-    """Manage persistent Architecture Knowledge Graph and User Style Memory.
-    action: 'summary' | 'query' | 'impact' | 'set_style' | 'learn_style' | 'sync_vp' | 'clear'.
+    """Manage persistent Architecture Graph, episodic work log, tasks, and User Style Memory.
+    action: 'summary' | 'query' | 'impact' | 'remember' | 'tasks' | 'timeline' | 'set_style' | 'learn_style' | 'sync_vp' | 'clear'.
     """
     act = (action or "summary").strip().lower()
     if act == "summary":
         return style_memory.to_compact_text() + "\n\n" + arch_graph.to_compact_summary()
     if act == "query":
-        hits = arch_graph.query(keyword=target)
-        if not hits:
-            return f"No graph nodes matching '{target}'."
-        lines = [f"Matched {len(hits)} node(s):"]
-        for n in hits[:20]:
-            mems = ", ".join(n.get("members", [])[:8])
-            lines.append(f"  - [{n['kind']}] {n['name']} (diagrams={n['diagrams']})" + (f" :: {mems}" if mems else ""))
-        return "\n".join(lines)
+        res = arch_graph.search(target)
+        lines: list[str] = []
+        if res["nodes"]:
+            lines.append(f"Nodes ({len(res['nodes'])}):")
+            for n in res["nodes"][:12]:
+                mems = ", ".join(n.get("members", [])[:6])
+                lines.append(f"  - [{n['kind']}] {n['name']} (diagrams={n['diagrams']})" + (f" :: {mems}" if mems else ""))
+        if res["neighbors"]:
+            lines.append("Relations:")
+            for nb in res["neighbors"][:10]:
+                lines.append(f"  - {nb}")
+        if res["observations"]:
+            lines.append("Notes/Decisions:")
+            for o in res["observations"][:6]:
+                lines.append(f"  - ({o['category']}) {o['content']}")
+        if res["tasks"]:
+            lines.append("Tasks:")
+            for t in res["tasks"][:6]:
+                lines.append(f"  - [{t['status']}] {t['title']}")
+        if res["episodes"]:
+            lines.append("History:")
+            for ep in res["episodes"][:5]:
+                lines.append(f"  - [{ep['created_at']}] {ep['kind']}: {ep['summary']}")
+        return "\n".join(lines) if lines else f"No memory matches for '{target}'."
     if act == "impact":
         res = arch_graph.impact_analysis(target)
         if not res["matched"]:
@@ -1181,6 +1197,73 @@ def project_memory(
             f"  Diagrams: {', '.join(res['impacted_diagrams'])}\n"
             f"  Nodes: {', '.join(res['impacted_nodes'][:25])}"
         )
+    if act == "remember":
+        payload = data if isinstance(data, dict) else {}
+        content = str(payload.get("content") or target or "").strip()
+        if not content:
+            return "ERROR: pass observation text in 'target' or data={'content': '...', 'category': 'decision|correction|fact', 'entity': '...'}."
+        category = str(payload.get("category", "decision")).strip().lower()
+        entity = str(payload.get("entity") or (target if payload.get("content") else "")).strip()
+        supersede = bool(payload.get("supersede", False))
+        res = arch_graph.add_observation(
+            content=content,
+            category=category,
+            entity=entity,
+            source=str(payload.get("source", "agent")),
+            supersede_previous=supersede,
+        )
+        if category in ("correction", "style") and payload.get("save_as_rule", True):
+            style_memory.update({"add_rule": content}, scope=scope)
+        extra = f" (superseded {res['superseded']})" if res["superseded"] else ""
+        return f"Saved {res['category']} #{res['id']}{extra}: {content}"
+    if act == "tasks":
+        if isinstance(data, dict):
+            updated: list[str] = []
+            for st_key in ("pending", "in_progress", "done", "skipped"):
+                items = data.get(st_key)
+                if isinstance(items, str):
+                    items = [items]
+                for item in items or []:
+                    if isinstance(item, dict) and item.get("title"):
+                        t = arch_graph.upsert_task(
+                            item["title"],
+                            status=st_key,
+                            diagram_type=str(item.get("diagram_type", "")),
+                            notes=str(item.get("notes", "")),
+                        )
+                    else:
+                        t = arch_graph.upsert_task(str(item), status=st_key)
+                    updated.append(f"[{t['status']}] {t['title']}")
+            for item in data.get("add", []) or []:
+                if isinstance(item, dict) and item.get("title"):
+                    t = arch_graph.upsert_task(
+                        item["title"],
+                        status=str(item.get("status", "pending")),
+                        diagram_type=str(item.get("diagram_type", "")),
+                        notes=str(item.get("notes", "")),
+                    )
+                else:
+                    t = arch_graph.upsert_task(str(item), status="pending")
+                updated.append(f"[{t['status']}] {t['title']}")
+            if data.get("title"):
+                t = arch_graph.upsert_task(
+                    str(data["title"]),
+                    status=str(data.get("status", "pending")),
+                    diagram_type=str(data.get("diagram_type", "")),
+                    notes=str(data.get("notes", "")),
+                )
+                updated.append(f"[{t['status']}] {t['title']}")
+            if updated:
+                return "Updated tasks:\n" + "\n".join(f"  - {u}" for u in updated)
+        items = arch_graph.list_tasks(status=target)
+        if not items:
+            return "No tasks tracked yet."
+        return "Tasks:\n" + "\n".join(
+            f"  - [{t['status']}] {t['title']}" + (f" ({t['diagram_type']})" if t["diagram_type"] else "")
+            for t in items
+        )
+    if act == "timeline":
+        return "\n".join(arch_graph.timeline(entity_name=target))
     if act == "set_style":
         if not isinstance(data, dict):
             return "ERROR: pass 'data' dict (e.g. {'language':'ru','db_dialect':'postgresql','add_rule':'...'})."
@@ -1197,11 +1280,19 @@ def project_memory(
         if not vp_data or not vp_data.get("success"):
             return "ERROR: Visual Paradigm Live Sync is not reachable at http://127.0.0.1:19842."
         stats = arch_graph.sync_from_vp_project(vp_data)
-        return f"Synced VP diagrams into Architecture Graph: {stats}\n" + arch_graph.to_compact_summary()
+        drift_lines = stats.get("drift") or []
+        drift_msg = ("\nDetected manual VP edits:\n  " + "\n  ".join(drift_lines[:12])) if drift_lines else ""
+        return (
+            f"Synced VP diagrams into Architecture Graph (nodes={stats['nodes']}, edges={stats['edges']}, cross_links={stats['cross_links']})"
+            f"{drift_msg}\n\n{arch_graph.to_compact_summary()}"
+        )
     if act == "clear":
         arch_graph.clear()
         return "Cleared project Architecture Knowledge Graph."
-    return f"ERROR: Unknown action '{action}'. Use summary, query, impact, set_style, learn_style, sync_vp, or clear."
+    return (
+        f"ERROR: Unknown action '{action}'. Use summary, query, impact, remember, tasks, timeline, "
+        "set_style, learn_style, sync_vp, or clear."
+    )
 
 
 def register_all_tools(mcp: Any) -> None:
@@ -1235,6 +1326,11 @@ def register_all_tools(mcp: Any) -> None:
         def resource_architecture_graph() -> str:
             """Persistent cross-diagram project entity and relationship graph."""
             return arch_graph.to_compact_summary()
+
+        @mcp.resource("vp://work-log")
+        def resource_work_log() -> str:
+            """Done/pending diagram tasks and recent architectural timeline."""
+            return arch_graph.to_work_log()
 
     # Register MCP Prompts (reusable workflow templates)
     if hasattr(mcp, "prompt"):
