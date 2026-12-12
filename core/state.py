@@ -1,7 +1,8 @@
 """Singleton in-memory project state manager with thread-safe operations and UML/ERD integrity rules."""
 
+import copy
 import threading
-from typing import Optional, Union
+from typing import Any, Optional, Union
 from core.models import (
     ActivityNode,
     ActivityPartitionNode,
@@ -81,7 +82,64 @@ class ProjectState:
             self.system_boundary: Optional[SystemBoundaryNode] = None
             self.diagram_names: dict[str, str] = {}
             self.relations: list[RelationModel] = []
+            self._snapshots: list[tuple[str, dict[str, Any]]] = []
             self._initialized = True
+
+    def snapshot(self, label: str = "") -> int:
+        """Save a deep copy of current model collections for undo (keeps last 10)."""
+        with self._lock:
+            snap = {
+                "name": self.name,
+                "packages": copy.deepcopy(self.packages),
+                "classes": copy.deepcopy(self.classes),
+                "entities": copy.deepcopy(self.entities),
+                "actors": copy.deepcopy(self.actors),
+                "use_cases": copy.deepcopy(self.use_cases),
+                "states": copy.deepcopy(self.states),
+                "activity_nodes": copy.deepcopy(self.activity_nodes),
+                "activity_partitions": copy.deepcopy(self.activity_partitions),
+                "deployment_nodes": copy.deepcopy(self.deployment_nodes),
+                "deployment_artifacts": copy.deepcopy(self.deployment_artifacts),
+                "components": copy.deepcopy(self.components),
+                "seq_lifelines": copy.deepcopy(self.seq_lifelines),
+                "seq_fragments": copy.deepcopy(self.seq_fragments),
+                "seq_messages": copy.deepcopy(self.seq_messages),
+                "notes": copy.deepcopy(self.notes),
+                "system_boundary": copy.deepcopy(self.system_boundary),
+                "diagram_names": copy.deepcopy(self.diagram_names),
+                "relations": copy.deepcopy(self.relations),
+            }
+            self._snapshots.append((label or "snapshot", snap))
+            if len(self._snapshots) > 10:
+                self._snapshots = self._snapshots[-10:]
+            return len(self._snapshots)
+
+    def undo(self) -> Optional[str]:
+        """Restore the most recent saved model snapshot. Returns its label or None if empty."""
+        with self._lock:
+            if not self._snapshots:
+                return None
+            label, snap = self._snapshots.pop()
+            self.name = snap["name"]
+            self.packages = snap["packages"]
+            self.classes = snap["classes"]
+            self.entities = snap["entities"]
+            self.actors = snap["actors"]
+            self.use_cases = snap["use_cases"]
+            self.states = snap["states"]
+            self.activity_nodes = snap["activity_nodes"]
+            self.activity_partitions = snap["activity_partitions"]
+            self.deployment_nodes = snap["deployment_nodes"]
+            self.deployment_artifacts = snap["deployment_artifacts"]
+            self.components = snap["components"]
+            self.seq_lifelines = snap["seq_lifelines"]
+            self.seq_fragments = snap["seq_fragments"]
+            self.seq_messages = snap["seq_messages"]
+            self.notes = snap["notes"]
+            self.system_boundary = snap["system_boundary"]
+            self.diagram_names = snap["diagram_names"]
+            self.relations = snap["relations"]
+            return label
 
     def clear(self, name: str = "ProjectModel") -> None:
         """Reset all storage collections and update project name."""

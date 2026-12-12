@@ -13,8 +13,11 @@ Exposes 9 focused tools + 3 MCP Resources + 4 MCP Prompts:
     9. project_memory     - persistent Architecture Knowledge Graph & User Style Memory
 """
 
+import base64
+import io
 import json
 import os
+import tempfile
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import Field
@@ -708,12 +711,56 @@ def _populate_notes(spec: dict[str, Any]) -> None:
             state.add_note(text=str(n["text"]).strip(), target=n.get("attached_to") or n.get("target"))
 
 
+def _encode_png_image_content(png_path: str, max_width: int = 1024) -> Any:
+    """Load PNG from disk, optionally downscale to <= max_width px, and return MCP ImageContent."""
+    from mcp.types import ImageContent
+
+    with open(png_path, "rb") as f:
+        raw = f.read()
+
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.width > max_width:
+                ratio = max_width / float(im.width)
+                im = im.resize((max_width, max(1, int(im.height * ratio))), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="PNG", optimize=True)
+                raw = buf.getvalue()
+    except Exception:
+        pass
+
+    return ImageContent(type="image", data=base64.b64encode(raw).decode("ascii"), mimeType="image/png")
+
+
+def _wrap_with_vision_image(text: str, png_path: str) -> Any:
+    try:
+        from mcp.types import TextContent
+
+        img = _encode_png_image_content(png_path)
+        return [TextContent(type="text", text=text), img]
+    except Exception:
+        return text
+
+
+def _maybe_attach_vision(text: str, bridge: Optional[dict[str, Any]], diagram_name: str = "") -> Any:
+    if not bridge or not bridge.get("vision_enabled"):
+        return text
+    tmp_png = os.path.join(tempfile.gettempdir(), "vp_mcp_vision_preview.png")
+    exp = export_vp_image(diagram_name=diagram_name or None, output_path=tmp_png)
+    if exp and exp.get("success") and exp.get("image_path") and os.path.exists(exp["image_path"]):
+        return _wrap_with_vision_image(text + "\nAI Vision: attached PNG preview.", exp["image_path"])
+    return text
+
+
 def _sync_or_export(
     diagram_types: Optional[list[str]],
     layout: str,
     connector_style: str,
     export_path: str = "",
-) -> str:
+    preserve_layout: bool = True,
+) -> tuple[str, Optional[dict[str, Any]], str]:
     """Prefer native OpenAPI Live Sync (zero XMI); write XMI file if offline or export_path given."""
     messages: list[str] = []
 
@@ -730,11 +777,14 @@ def _sync_or_export(
             layout=layout,
             connector_style=connector_style,
             replace=True,
+            preserve_layout=preserve_layout,
         )
         if res and res.get("success"):
             rendered_parts = []
             audit_parts = []
+            last_diag_name = ""
             for d in res.get("diagrams", []):
+                last_diag_name = d.get("name", last_diag_name)
                 rendered_parts.append(f"{d['name']} ({d['elements']} elems)")
                 aud = d.get("audit")
                 if isinstance(aud, dict):
@@ -753,7 +803,7 @@ def _sync_or_export(
             messages.append(f"Live Sync (Native OpenAPI + Auto-Layout): {', '.join(rendered_parts)}")
             if audit_parts:
                 messages.append("Geometry Audit: " + " | ".join(audit_parts))
-            return "\n".join(messages)
+            return "\n".join(messages), bridge, last_diag_name
         err = res.get("error", "unknown error") if res else "connection failed"
         messages.append(f"Live Sync warning ({err}); falling back to XMI.")
 
@@ -765,12 +815,12 @@ def _sync_or_export(
             imp = import_xmi_in_vp(abs_xmi)
             if imp and imp.get("success"):
                 messages.append(f"Live Sync (XMI import fallback): {abs_xmi}")
-                return "\n".join(messages)
+                return "\n".join(messages), bridge, ""
         messages.append(
             f"Visual Paradigm bridge offline ({get_vp_bridge_url()}). Saved standalone XMI: {abs_xmi} "
             f"(Import via Project > Import > XMI... or click Connect in VP's MCP menu)."
         )
-    return "\n".join(messages)
+    return "\n".join(messages), bridge, ""
 
 
 # ---------------------------------------------------------
@@ -866,22 +916,28 @@ def build_diagram(
         str,
         Field(description="Optional file path to also save a standalone XMI 2.1 export (.xmi extension added if omitted)."),
     ] = "",
-) -> str:
+    preserve_layout: Annotated[
+        bool,
+        Field(description="When true (default), preserves existing manual shape positions and connector waypoints in Visual Paradigm if updating an existing diagram; set false for a fresh auto-layout."),
+    ] = True,
+) -> Any:
     """Build a complete UML or ER diagram in one call and render it natively in Visual Paradigm (or save standalone XMI 2.1 if VP is offline).
 
     Use to create or regenerate full diagrams from a spec; use `patch_diagram` for small incremental edits, and `scan_codebase` for local source code repositories.
-    Side effects: mutates in-memory model (`mode='replace'` clears prior state), updates `.vp-mcp/architecture_graph.json`, renders into an open Visual Paradigm project via 127.0.0.1:19842 (replacing matching diagrams), or writes a `.xmi` file when offline or `export_path` is set.
-    Returns sync status, graph counts, automatic Geometry Audit (overlaps and out_of_parent), linter summary, and warnings.
+    Side effects: saves an undo snapshot, mutates in-memory model (`mode='replace'` clears prior state), updates `.vp-mcp/architecture_graph.json`, renders into an open Visual Paradigm project via 127.0.0.1:19842 (preserving manual layout when `preserve_layout=true`), or writes a `.xmi` file when offline or `export_path` is set.
+    Returns sync status, graph counts, automatic Geometry Audit (overlaps and out_of_parent), linter summary, and optionally a PNG preview if VP's AI Vision toggle is enabled.
     """
     if not isinstance(spec, dict):
         raise _MCPToolError("'spec' must be a dict.")
+
+    canonical = _norm_diagram_type(diagram_type)
+    state.snapshot(f"build {canonical}")
 
     # Apply saved user style defaults when not explicitly overridden
     prof = style_memory.load()
     eff_layout = layout if layout and layout != "auto" else prof.get("layout_mode", "auto")
     eff_conn = connector_style or prof.get("connector_style", "rectilinear")
 
-    canonical = _norm_diagram_type(diagram_type)
     proj_name = spec.get("project_name") or state.name or "ArchitectureProject"
     if mode.strip().lower() == "replace":
         state.clear(name=proj_name)
@@ -922,7 +978,13 @@ def build_diagram(
     lint_report = ArchitectureLinter(state).lint(auto_fix=True)
     target_types = None if canonical == "Batch" else [canonical]
     g_stats = arch_graph.sync_from_state(state, action_note=f"build {canonical}", diagram_types=target_types)
-    sync_msg = _sync_or_export(target_types, layout=eff_layout, connector_style=eff_conn, export_path=export_path)
+    sync_msg, bridge, last_diag = _sync_or_export(
+        target_types,
+        layout=eff_layout,
+        connector_style=eff_conn,
+        export_path=export_path,
+        preserve_layout=preserve_layout,
+    )
 
     out = [
         f"OK [{canonical}] Project='{state.name}' | Graph(nodes={g_stats['nodes']}, cross_links={g_stats['cross_links']})",
@@ -932,13 +994,13 @@ def build_diagram(
         out.append(f"Linter: errors={lint_report.error_count}, warnings={lint_report.warning_count}, auto_fixed={lint_report.fixed_count}")
     if warnings:
         out.append("Notes: " + "; ".join(warnings[:6]))
-    return "\n".join(out)
+    return _maybe_attach_vision("\n".join(out), bridge, diagram_name=last_diag or diagram_name)
 
 
 def patch_diagram(
     ops: Annotated[
         list[dict[str, Any]],
-        Field(description="Ordered list of edit operations; each dict requires 'op' in {'add_attribute','add_method','add_column','add_relation','add_note','set_doc','remove','clear'} plus target fields."),
+        Field(description="Ordered list of edit operations; each dict requires 'op' in {'add_attribute','add_method','add_column','add_relation','add_note','set_doc','remove','clear','undo'} plus target fields."),
     ],
     sync: Annotated[
         bool,
@@ -952,12 +1014,16 @@ def patch_diagram(
         Literal["", "rectilinear", "straight", "curved"],
         Field(description="Connector routing style when sync=true; empty string uses saved style profile."),
     ] = "",
-) -> str:
-    """Apply one or more incremental edits (add attributes, methods, columns, relations, notes, documentation, or remove/clear elements) to the current in-memory model.
+    preserve_layout: Annotated[
+        bool,
+        Field(description="When true (default), preserves existing manual shape positions and connector waypoints in Visual Paradigm."),
+    ] = True,
+) -> Any:
+    """Apply one or more incremental edits (add attributes, methods, columns, relations, notes, documentation, remove/clear elements, or undo the previous change) to the current in-memory model.
 
-    Use for targeted changes to an existing model; use `build_diagram` when creating a new diagram from scratch.
-    Side effects: modifies in-memory state (`op='remove'` deletes an element and its relations; `op='clear'` resets the entire model), updates `.vp-mcp/architecture_graph.json`, and re-renders touched diagrams in Visual Paradigm via 127.0.0.1:19842 when `sync=true`.
-    Returns applied operations, warnings, and Live Sync / Geometry Audit output.
+    Use for targeted changes or reverting the last edit (`op='undo'`); use `build_diagram` when creating a new diagram from scratch.
+    Side effects: saves an undo snapshot before mutating (`op='remove'` deletes an element and its relations; `op='clear'` resets the model; `op='undo'` restores the prior snapshot), updates `.vp-mcp/architecture_graph.json`, and re-renders touched diagrams in Visual Paradigm via 127.0.0.1:19842 when `sync=true`.
+    Returns applied operations, warnings, Live Sync / Geometry Audit output, and optionally a PNG preview if VP's AI Vision toggle is enabled.
     """
     try:
         prof = style_memory.load()
@@ -966,12 +1032,22 @@ def patch_diagram(
         warnings: list[str] = []
         touched: set[str] = set()
 
+        has_non_undo = any(isinstance(i, dict) and str(i.get("op", "")).strip().lower() != "undo" for i in (ops or []))
+        if has_non_undo:
+            state.snapshot("patch")
+
         for item in ops or []:
             if not isinstance(item, dict):
                 continue
             op = str(item.get("op", "")).strip().lower()
 
-            if op == "clear":
+            if op == "undo":
+                restored_label = state.undo()
+                if restored_label is None:
+                    raise _MCPToolError("No previous snapshot available to undo.")
+                applied.append(f"undo ({restored_label})")
+                touched.clear()
+            elif op == "clear":
                 state.clear(name=item.get("project_name", "ProjectModel"))
                 applied.append("cleared project")
             elif op == "add_attribute":
@@ -1076,7 +1152,14 @@ def patch_diagram(
         if warnings:
             res_lines.append("Warnings: " + "; ".join(warnings))
         if sync and applied:
-            res_lines.append(_sync_or_export(list(touched) if touched else None, layout=layout, connector_style=eff_conn))
+            sync_msg, bridge, last_diag = _sync_or_export(
+                list(touched) if touched else None,
+                layout=layout,
+                connector_style=eff_conn,
+                preserve_layout=preserve_layout,
+            )
+            res_lines.append(sync_msg)
+            return _maybe_attach_vision("\n".join(res_lines), bridge, diagram_name=last_diag)
         return "\n".join(res_lines)
     except _MCPToolError:
         raise
@@ -1215,16 +1298,21 @@ def export_diagram(
         Literal["rectilinear", "straight", "curved"],
         Field(description="Connector routing style applied when format='live'."),
     ] = "rectilinear",
-) -> str:
+    return_image: Annotated[
+        Optional[bool],
+        Field(description="When format='png': true returns the PNG image directly to the model (resized to <=1024px), false returns file path only, null/omitted follows VP's AI Vision toolbar toggle (default off)."),
+    ] = None,
+) -> Any:
     """Sync the current model to Visual Paradigm (`live`), write a standalone XMI 2.1 file (`xmi`), or export an open VP diagram to a PNG image (`png`).
 
-    Use when you need a standalone file artifact or explicit re-sync; prefer `build_diagram` for initial creation (which already syncs automatically).
+    Use when you need a standalone file artifact, explicit re-sync, or a visual PNG inspection (`format='png'`); prefer `build_diagram` for initial creation (which already syncs automatically).
     Side effects: writes a local `.xmi` or `.png` file, or renders into an open Visual Paradigm project (`live` and `png` require VP Live Sync on 127.0.0.1:19842).
-    Returns the exported file path or Live Sync / Geometry Audit result.
+    Returns the exported file path, Live Sync / Geometry Audit result, and the PNG image content when `return_image=true` (or VP's AI Vision toggle is enabled).
     """
     fmt = (format or "live").strip().lower()
     if fmt == "live":
-        return _sync_or_export(None, layout=layout, connector_style=connector_style)
+        sync_msg, bridge, last_diag = _sync_or_export(None, layout=layout, connector_style=connector_style)
+        return _maybe_attach_vision(sync_msg, bridge, diagram_name=last_diag or diagram_name)
     if fmt == "xmi":
         out_path = filepath.strip() if filepath else f"{state.name}.xmi"
         if not out_path.lower().endswith(".xmi"):
@@ -1237,7 +1325,16 @@ def export_diagram(
         if not res:
             raise _MCPToolError(f"Visual Paradigm Live Sync plugin is not running at {get_vp_bridge_url()}.")
         if res.get("success"):
-            return f"Exported PNG '{res.get('diagram')}': {res.get('image_path')}"
+            img_path = str(res.get("image_path") or target)
+            msg = f"Exported PNG '{res.get('diagram')}': {img_path}"
+            if return_image is None:
+                bridge = check_vp_bridge()
+                want_img = bool(bridge and bridge.get("vision_enabled"))
+            else:
+                want_img = bool(return_image)
+            if want_img and os.path.exists(img_path):
+                return _wrap_with_vision_image(msg, img_path)
+            return msg
         raise _MCPToolError(res.get("error", "PNG export failed"))
     raise _MCPToolError(f"Unknown format '{format}'. Use 'live', 'xmi', or 'png'.")
 
@@ -1282,7 +1379,7 @@ def scan_codebase(
         int,
         Field(ge=1, le=500, description="Maximum number of source files to scan (1-500, default 60)."),
     ] = 60,
-) -> str:
+) -> Any:
     """Reverse-engineer a local codebase folder or file (Python, C#, TypeScript/JS, Prisma, SQL) into a Class, ERD, or Component diagram in Visual Paradigm with near-zero LLM tokens.
 
     Use instead of reading source files into context before `build_diagram`; for Word/Markdown specifications use `read_requirements` instead.
@@ -1293,7 +1390,14 @@ def scan_codebase(
         spec, stats = scan_codebase_to_spec(path, diagram_type=diagram_type, max_files=max_files)
         dname = diagram_name or f"{spec.get('project_name', 'Codebase')} ({diagram_type.upper()})"
         res = build_diagram(diagram_type=diagram_type, spec=spec, mode=mode, diagram_name=dname)
-        return f"Scanned '{path}' {stats}\n{res}"
+        header = f"Scanned '{path}' {stats}\n"
+        if isinstance(res, list) and res:
+            from mcp.types import TextContent
+
+            first = res[0]
+            if isinstance(first, TextContent):
+                return [TextContent(type="text", text=header + first.text), *res[1:]]
+        return header + str(res)
     except _MCPToolError:
         raise
     except Exception as e:

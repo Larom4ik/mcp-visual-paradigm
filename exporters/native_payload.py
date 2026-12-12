@@ -118,6 +118,7 @@ def build_native_render_payload(
     layout: str = "auto",
     connector_style: str = "rectilinear",
     replace: bool = True,
+    preserve_layout: bool = True,
 ) -> dict[str, Any]:
     """Build JSON payload for POST /render covering requested (or all populated) diagrams."""
     ArchitectureLinter(state).lint(auto_fix=True)
@@ -542,6 +543,7 @@ def build_native_render_payload(
     return {
         "project_name": state.name,
         "replace": replace,
+        "preserve_layout": preserve_layout,
         "layout": layout,
         "connector_style": connector_style,
         "diagrams": diagrams,
@@ -581,6 +583,7 @@ def render_in_visual_paradigm(
     layout: str = "auto",
     connector_style: str = "rectilinear",
     replace: bool = True,
+    preserve_layout: bool = True,
 ) -> Optional[dict[str, Any]]:
     """Send native OpenAPI render payload directly to Visual Paradigm (no XMI)."""
     payload = build_native_render_payload(
@@ -589,6 +592,7 @@ def render_in_visual_paradigm(
         layout=layout,
         connector_style=connector_style,
         replace=replace,
+        preserve_layout=preserve_layout,
     )
     if not payload["diagrams"]:
         return {"success": False, "error": "No diagram elements in project state."}

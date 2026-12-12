@@ -50,6 +50,19 @@
                     style="normal">
                 <actionController class="com.mcp.visualparadigm.actions.StopServerActionController"/>
             </action>
+
+            <separator id="com.mcp.visualparadigm.separator2"
+                       menuPath="com.mcp.visualparadigm.menu/#"/>
+
+            <action id="com.mcp.visualparadigm.actions.ToggleVisionAction"
+                    label="Vision: OFF"
+                    tooltip="AI Vision: OFF — click to let AI visually inspect rendered diagrams as PNG"
+                    icon="icons/vision_off.png"
+                    menuPath="com.mcp.visualparadigm.menu/#"
+                    toolbarPath="Plugins"
+                    style="toggle">
+                <actionController class="com.mcp.visualparadigm.actions.ToggleVisionActionController"/>
+            </action>
         </actionSet>
     </actionSets>
 </plugin>

@@ -15,6 +15,8 @@ import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
+import java.awt.Image;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
@@ -33,10 +35,12 @@ public class MCPPlugin implements VPPlugin {
 
     public static final String ACTION_START_SERVER = "com.mcp.visualparadigm.actions.StartServerAction";
     public static final String ACTION_STOP_SERVER  = "com.mcp.visualparadigm.actions.StopServerAction";
+    public static final String ACTION_TOGGLE_VISION = "com.mcp.visualparadigm.actions.ToggleVisionAction";
 
     private static VPPluginInfo pluginInfo;
     private static volatile VPAction cachedStartAction;
     private static volatile VPAction cachedStopAction;
+    private static volatile VPAction cachedVisionAction;
 
     private static Icon iconConnectActive;
     private static Icon iconConnectDisabled;
@@ -46,6 +50,10 @@ public class MCPPlugin implements VPPlugin {
     private static Icon iconConnectDisabled16;
     private static Icon iconDisconnectActive16;
     private static Icon iconDisconnectDisabled16;
+    private static Icon iconVisionOn;
+    private static Icon iconVisionOff;
+    private static Icon iconVisionOn16;
+    private static Icon iconVisionOff16;
 
     public static VPPluginInfo getPluginInfo() {
         return pluginInfo;
@@ -63,6 +71,12 @@ public class MCPPlugin implements VPPlugin {
         }
     }
 
+    public static void registerVisionAction(VPAction action) {
+        if (action != null) {
+            cachedVisionAction = action;
+        }
+    }
+
     public static Icon getConnectIcon(boolean enabled) {
         ensureIconsLoaded();
         return enabled ? iconConnectActive : iconConnectDisabled;
@@ -73,12 +87,33 @@ public class MCPPlugin implements VPPlugin {
         return enabled ? iconDisconnectActive : iconDisconnectDisabled;
     }
 
+    public static Icon getVisionIcon(boolean enabled) {
+        ensureIconsLoaded();
+        return enabled ? iconVisionOn : iconVisionOff;
+    }
+
+    private static File resolvePluginDir() {
+        if (pluginInfo != null && pluginInfo.getPluginDir() != null) {
+            return pluginInfo.getPluginDir();
+        }
+        try {
+            File jarFile = new File(MCPPlugin.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            File libDir = jarFile.getParentFile();
+            if (libDir != null && "lib".equalsIgnoreCase(libDir.getName())) {
+                return libDir.getParentFile();
+            }
+            return libDir;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private static synchronized void ensureIconsLoaded() {
         if (iconConnectActive != null && iconConnectDisabled != null
-                && iconDisconnectActive != null && iconDisconnectDisabled != null) {
+                && iconDisconnectActive != null && iconDisconnectDisabled != null
+                && iconVisionOn != null && iconVisionOff != null) {
             return;
         }
-        File baseDir = (pluginInfo != null) ? pluginInfo.getPluginDir() : null;
+        File baseDir = resolvePluginDir();
         iconConnectActive        = loadIcon(baseDir, "icons/connect.png");
         iconConnectDisabled      = loadIcon(baseDir, "icons/connect_disabled.png");
         iconDisconnectActive     = loadIcon(baseDir, "icons/disconnect.png");
@@ -87,6 +122,10 @@ public class MCPPlugin implements VPPlugin {
         iconConnectDisabled16    = loadIcon(baseDir, "icons/connect_disabled_16.png");
         iconDisconnectActive16   = loadIcon(baseDir, "icons/disconnect_16.png");
         iconDisconnectDisabled16 = loadIcon(baseDir, "icons/disconnect_disabled_16.png");
+        iconVisionOn             = loadIcon(baseDir, "icons/vision_on.png");
+        iconVisionOff            = loadIcon(baseDir, "icons/vision_off.png");
+        iconVisionOn16           = loadIcon(baseDir, "icons/vision_on_16.png");
+        iconVisionOff16          = loadIcon(baseDir, "icons/vision_off_16.png");
     }
 
     private static Icon loadIcon(File pluginDir, String relativePath) {
@@ -126,24 +165,28 @@ public class MCPPlugin implements VPPlugin {
         try {
             ensureIconsLoaded();
             boolean running = MCPSyncServer.getInstance().isRunning();
+            boolean visionOn = MCPSyncServer.getInstance().isVisionEnabled();
             boolean enableConnect = !running;
             boolean enableDisconnect = running;
 
             debug.put("running", Boolean.valueOf(running));
+            debug.put("vision_enabled", Boolean.valueOf(visionOn));
+            debug.put("vision_icons_loaded", Boolean.valueOf(iconVisionOn != null && iconVisionOff != null));
             debug.put("enable_connect", Boolean.valueOf(enableConnect));
             debug.put("enable_disconnect", Boolean.valueOf(enableDisconnect));
 
             ApplicationManager app = ApplicationManager.instance();
             ActionManager am = (app != null) ? app.getActionManager() : null;
 
+            int port = MCPSyncServer.resolvePort();
             VPAction startAction = cachedStartAction != null ? cachedStartAction : (am != null ? am.getAction(ACTION_START_SERVER) : null);
             applyActionState(
                     startAction,
                     enableConnect,
                     "Connect",
                     enableConnect
-                            ? "Start Live Sync server on 127.0.0.1:19842"
-                            : "Live Sync is already connected (127.0.0.1:19842)",
+                            ? "Start Live Sync server on 127.0.0.1:" + port
+                            : "Live Sync is already connected (127.0.0.1:" + port + ")",
                     getConnectIcon(enableConnect)
             );
 
@@ -158,18 +201,30 @@ public class MCPPlugin implements VPPlugin {
                     getDisconnectIcon(enableDisconnect)
             );
 
-            // Walk all live Swing windows & root frame to sync Ribbon/Toolbar buttons directly
-            // (VP's Ribbon buttons do not populate Swing getToolTipText(), so we identify our group by sibling labels)
+            VPAction visionAction = cachedVisionAction != null ? cachedVisionAction : (am != null ? am.getAction(ACTION_TOGGLE_VISION) : null);
+            if (visionAction != null) {
+                try { visionAction.setSelected(visionOn); } catch (Throwable ignored) {}
+            }
+            applyActionState(
+                    visionAction,
+                    true,
+                    visionOn ? "Vision: ON" : "Vision: OFF",
+                    visionOn
+                            ? "AI Vision: ON — click to disable PNG image feedback to AI"
+                            : "AI Vision: OFF — click to let AI visually inspect rendered diagrams as PNG",
+                    getVisionIcon(visionOn)
+            );
+
             if (app != null && app.getViewManager() != null) {
                 ViewManager vm = app.getViewManager();
                 Component root = vm.getRootFrame();
                 if (root instanceof Container) {
-                    syncContainerButtons((Container) root, enableConnect, enableDisconnect, matched);
+                    syncContainerButtons((Container) root, enableConnect, enableDisconnect, visionOn, matched);
                 }
             }
             for (Window w : Window.getWindows()) {
                 if (w != null && w.isDisplayable()) {
-                    syncContainerButtons(w, enableConnect, enableDisconnect, matched);
+                    syncContainerButtons(w, enableConnect, enableDisconnect, visionOn, matched);
                 }
             }
 
@@ -255,6 +310,7 @@ public class MCPPlugin implements VPPlugin {
             Container container,
             boolean enableConnect,
             boolean enableDisconnect,
+            boolean visionOn,
             List<String> matched
     ) {
         Component[] children = container.getComponents();
@@ -263,15 +319,101 @@ public class MCPPlugin implements VPPlugin {
             String label = extractComponentText(c);
             boolean isConnect = "Connect".equals(label);
             boolean isDisconnect = "Disconnect".equals(label);
+            boolean isVision = "AI Vision".equals(label) || "Vision: ON".equals(label) || "Vision: OFF".equals(label);
 
             if ((isConnect || isDisconnect) && hasMcpSibling(c.getParent())) {
                 boolean enable = isConnect ? enableConnect : enableDisconnect;
                 applyComponentEnabledAndIcon(c, isConnect, enable);
                 matched.add(label + " (" + c.getClass().getSimpleName() + ") -> enabled=" + enable);
+            } else if (isVision && hasMcpSibling(c.getParent())) {
+                applyVisionIcon(c, visionOn);
+                matched.add(label + " (" + c.getClass().getSimpleName() + ", absBtn=" + (c instanceof AbstractButton) + ") -> vision=" + visionOn);
             }
             if (c instanceof Container) {
-                syncContainerButtons((Container) c, enableConnect, enableDisconnect, matched);
+                syncContainerButtons((Container) c, enableConnect, enableDisconnect, visionOn, matched);
             }
+        }
+    }
+
+    private static void applyVisionIcon(Component c, boolean visionOn) {
+        String text = visionOn ? "Vision: ON" : "Vision: OFF";
+        String tipTitle = visionOn ? "AI Vision: ON" : "AI Vision: OFF";
+        String tipDesc = visionOn
+                ? "Rendered diagrams are automatically exported as PNG for AI visual inspection. Click to disable."
+                : "Text-only mode (zero image tokens). Click to let AI visually inspect rendered diagrams as PNG.";
+        if (c instanceof AbstractButton) {
+            AbstractButton btn = (AbstractButton) c;
+            Icon cur = btn.getIcon();
+            boolean small = (cur != null && cur.getIconWidth() <= 20);
+            Icon ico = visionOn
+                    ? (small && iconVisionOn16 != null ? iconVisionOn16 : iconVisionOn)
+                    : (small && iconVisionOff16 != null ? iconVisionOff16 : iconVisionOff);
+            Icon largeIco = visionOn ? iconVisionOn : iconVisionOff;
+            Icon smallIco = visionOn ? (iconVisionOn16 != null ? iconVisionOn16 : iconVisionOn)
+                                     : (iconVisionOff16 != null ? iconVisionOff16 : iconVisionOff);
+            Action swingAction = btn.getAction();
+            if (swingAction != null) {
+                swingAction.putValue(Action.NAME, text);
+                swingAction.putValue(Action.SHORT_DESCRIPTION, tipTitle + " — " + tipDesc);
+                if (smallIco != null) swingAction.putValue(Action.SMALL_ICON, smallIco);
+                if (largeIco != null) swingAction.putValue(Action.LARGE_ICON_KEY, largeIco);
+                swingAction.putValue(Action.SELECTED_KEY, Boolean.valueOf(visionOn));
+            }
+            btn.setText(text);
+            btn.setToolTipText(tipTitle + " — " + tipDesc);
+            btn.setSelected(visionOn);
+            if (ico != null) {
+                btn.setIcon(ico);
+                btn.setSelectedIcon(ico);
+                btn.setRolloverIcon(ico);
+                btn.setRolloverSelectedIcon(ico);
+                btn.setPressedIcon(ico);
+            }
+            btn.setEnabled(true);
+            btn.revalidate();
+            btn.repaint();
+        } else {
+            try {
+                ClassLoader cl = c.getClass().getClassLoader();
+                Icon ico = visionOn ? iconVisionOn : iconVisionOff;
+                try { c.getClass().getMethod("setText", String.class).invoke(c, text); } catch (Throwable ignored) {}
+
+                // VP Ribbon buttons extend Flamingo AbstractCommandButton (ResizableIcon + RichTooltip + ActionButtonModel)
+                if (ico instanceof ImageIcon) {
+                    try {
+                        Class<?> wrapperCls = Class.forName("org.pushingpixels.flamingo.api.common.icon.ImageWrapperResizableIcon", false, cl);
+                        Class<?> resIconCls = Class.forName("org.pushingpixels.flamingo.api.common.icon.ResizableIcon", false, cl);
+                        int dim = 32;
+                        try {
+                            Object curIco = c.getClass().getMethod("getIcon").invoke(c);
+                            if (curIco != null) {
+                                int w = ((Integer) curIco.getClass().getMethod("getIconWidth").invoke(curIco)).intValue();
+                                if (w > 0 && w <= 48) dim = w;
+                            }
+                        } catch (Throwable ignored) {}
+                        Image img = ((ImageIcon) ico).getImage();
+                        Object resIcon = wrapperCls.getMethod("getIcon", Image.class, Dimension.class)
+                                .invoke(null, img, new Dimension(dim, dim));
+                        c.getClass().getMethod("setIcon", resIconCls).invoke(c, resIcon);
+                    } catch (Throwable ignored) {}
+                }
+
+                try {
+                    Class<?> rtCls = Class.forName("org.pushingpixels.flamingo.api.common.RichTooltip", false, cl);
+                    Object rt = rtCls.getConstructor(String.class, String.class).newInstance(tipTitle, tipDesc);
+                    c.getClass().getMethod("setActionRichTooltip", rtCls).invoke(c, rt);
+                } catch (Throwable ignored) {}
+
+                try {
+                    Object model = c.getClass().getMethod("getActionModel").invoke(c);
+                    if (model != null) {
+                        model.getClass().getMethod("setSelected", boolean.class).invoke(model, Boolean.valueOf(visionOn));
+                    }
+                } catch (Throwable ignored) {}
+
+                c.revalidate();
+                c.repaint();
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -377,6 +519,7 @@ public class MCPPlugin implements VPPlugin {
         }
         cachedStartAction = null;
         cachedStopAction = null;
+        cachedVisionAction = null;
         pluginInfo = null;
     }
 }

@@ -60,6 +60,7 @@ public class MCPSyncServer {
     private ServerSocket serverSocket;
     private Thread serverThread;
     private volatile boolean running = false;
+    private volatile boolean visionEnabled = false;
     private int port = DEFAULT_PORT;
 
     private MCPSyncServer() {}
@@ -77,6 +78,19 @@ public class MCPSyncServer {
 
     public synchronized int getPort() {
         return port;
+    }
+
+    public boolean isVisionEnabled() {
+        return visionEnabled;
+    }
+
+    public void setVisionEnabled(boolean enabled) {
+        this.visionEnabled = enabled;
+    }
+
+    public synchronized boolean toggleVisionEnabled() {
+        this.visionEnabled = !this.visionEnabled;
+        return this.visionEnabled;
     }
 
     public synchronized void start(int serverPort) throws IOException {
@@ -270,6 +284,7 @@ public class MCPSyncServer {
         res.put("java", System.getProperty("java.version", "unknown"));
         res.put("project", projectName);
         res.put("diagram_count", diagramCount);
+        res.put("vision_enabled", Boolean.valueOf(visionEnabled));
         sendJson(out, 200, "OK", res);
     }
 

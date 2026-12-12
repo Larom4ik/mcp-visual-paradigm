@@ -115,6 +115,7 @@ public final class NativeDiagramRenderer {
         }
 
         boolean replaceExisting = SimpleJson.bool(payload, "replace", true);
+        boolean defaultPreserveLayout = SimpleJson.bool(payload, "preserve_layout", true);
         String defaultLayout = SimpleJson.str(payload, "layout", "auto");
         String defaultConnStyle = SimpleJson.str(payload, "connector_style", "rectilinear");
 
@@ -131,8 +132,9 @@ public final class NativeDiagramRenderer {
             String layoutMode = SimpleJson.str(dSpec, "layout", defaultLayout);
             String connStyle = SimpleJson.str(dSpec, "connector_style", defaultConnStyle);
             boolean replace = SimpleJson.bool(dSpec, "replace", replaceExisting);
+            boolean preserveLayout = SimpleJson.bool(dSpec, "preserve_layout", defaultPreserveLayout);
 
-            IDiagramUIModel diag = renderSingleDiagram(dm, project, dType, dName, dSpec, replace, layoutMode, connStyle);
+            IDiagramUIModel diag = renderSingleDiagram(dm, project, dType, dName, dSpec, replace, preserveLayout, layoutMode, connStyle);
             if (diag != null) {
                 lastOpened = diag;
                 Map<String, Object> info = new LinkedHashMap<String, Object>();
@@ -445,10 +447,18 @@ public final class NativeDiagramRenderer {
             String dName,
             Map<String, Object> spec,
             boolean replace,
+            boolean preserveLayout,
             String layoutMode,
             String connStyleName
     ) {
+        Map<String, int[]> savedBounds = new LinkedHashMap<String, int[]>();
+        Map<String, Point[]> savedConnPoints = new LinkedHashMap<String, Point[]>();
+        Map<String, Integer> savedConnStyles = new LinkedHashMap<String, Integer>();
+
         if (replace && dName != null && !dName.trim().isEmpty()) {
+            if (preserveLayout && !"SequenceDiagram".equalsIgnoreCase(dType)) {
+                snapshotDiagramLayout(project, dName, savedBounds, savedConnPoints, savedConnStyles);
+            }
             deleteExistingDiagramByName(project, dName);
         }
 
@@ -494,15 +504,148 @@ public final class NativeDiagramRenderer {
         // Open diagram first so VP layout & font metrics engine is fully initialized
         dm.openDiagram(diagram);
 
-        // Apply VP native auto-layout + orthogonal connector routing + label layout
-        applyNativeLayout(dm, diagram, dType, layoutMode, connStyleName, hasContainerNesting);
+        int restored = 0;
+        if (preserveLayout && !savedBounds.isEmpty()) {
+            restored = restoreDiagramLayout(diagram, savedBounds, savedConnPoints, savedConnStyles);
+        }
 
-        // Enforce strict Z-order (outermost containers at back, nested children & leaves in front)
+        if (restored == 0) {
+            applyNativeLayout(dm, diagram, dType, layoutMode, connStyleName, hasContainerNesting);
+        }
+
         if (!parentById.isEmpty()) {
             fixContainerZOrder(shapeById, parentById);
         }
 
         return diagram;
+    }
+
+    private static String shapeLayoutKey(IShapeUIModel shape) {
+        IModelElement me = shape.getMetaModelElement();
+        String name = (me != null && me.getName() != null) ? me.getName().trim().toLowerCase() : "";
+        if (name.isEmpty()) return "";
+        String stype = (shape.getShapeType() != null) ? shape.getShapeType().trim().toLowerCase() : "";
+        return stype + ":" + name;
+    }
+
+    private static String shapeNameKey(IShapeUIModel shape) {
+        IModelElement me = shape.getMetaModelElement();
+        return (me != null && me.getName() != null) ? me.getName().trim().toLowerCase() : "";
+    }
+
+    private static String connectorLayoutKey(IConnectorUIModel conn, boolean includeType) {
+        IShapeUIModel fs = conn.getFromShape();
+        IShapeUIModel ts = conn.getToShape();
+        if (fs == null || ts == null) return "";
+        String fn = shapeNameKey(fs);
+        String tn = shapeNameKey(ts);
+        if (fn.isEmpty() || tn.isEmpty()) return "";
+        if (!includeType) return fn + "->" + tn;
+        String ct = (conn.getShapeType() != null) ? conn.getShapeType().trim().toLowerCase() : "";
+        return fn + "->" + tn + ":" + ct;
+    }
+
+    private static void snapshotDiagramLayout(
+            IProject project,
+            String dName,
+            Map<String, int[]> savedBounds,
+            Map<String, Point[]> savedConnPoints,
+            Map<String, Integer> savedConnStyles
+    ) {
+        try {
+            IDiagramUIModel[] existing = project.toDiagramArray();
+            if (existing == null) return;
+            for (IDiagramUIModel d : existing) {
+                if (d == null || !dName.equalsIgnoreCase(d.getName())) continue;
+                IDiagramElement[] elems = d.toDiagramElementArray();
+                if (elems == null) continue;
+                for (IDiagramElement el : elems) {
+                    if (el instanceof IShapeUIModel) {
+                        IShapeUIModel s = (IShapeUIModel) el;
+                        if (s.getWidth() <= 0 || s.getHeight() <= 0) continue;
+                        int[] b = new int[] { s.getX(), s.getY(), s.getWidth(), s.getHeight() };
+                        String key = shapeLayoutKey(s);
+                        String fallback = shapeNameKey(s);
+                        if (!key.isEmpty()) savedBounds.put(key, b);
+                        if (!fallback.isEmpty() && !savedBounds.containsKey(fallback)) {
+                            savedBounds.put(fallback, b);
+                        }
+                    } else if (el instanceof IConnectorUIModel) {
+                        IConnectorUIModel c = (IConnectorUIModel) el;
+                        Point[] pts = c.getPoints();
+                        if (pts != null && pts.length >= 2) {
+                            Point[] copy = new Point[pts.length];
+                            for (int i = 0; i < pts.length; i++) {
+                                copy[i] = new Point(pts[i].x, pts[i].y);
+                            }
+                            String key = connectorLayoutKey(c, true);
+                            String fallback = connectorLayoutKey(c, false);
+                            int style = c.getConnectorStyle();
+                            if (!key.isEmpty()) {
+                                savedConnPoints.put(key, copy);
+                                savedConnStyles.put(key, Integer.valueOf(style));
+                            }
+                            if (!fallback.isEmpty() && !savedConnPoints.containsKey(fallback)) {
+                                savedConnPoints.put(fallback, copy);
+                                savedConnStyles.put(fallback, Integer.valueOf(style));
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static int restoreDiagramLayout(
+            IDiagramUIModel diagram,
+            Map<String, int[]> savedBounds,
+            Map<String, Point[]> savedConnPoints,
+            Map<String, Integer> savedConnStyles
+    ) {
+        int restoredShapes = 0;
+        java.util.Set<IShapeUIModel> restoredSet = new java.util.HashSet<IShapeUIModel>();
+        IDiagramElement[] elems = diagram.toDiagramElementArray();
+        if (elems == null) return 0;
+
+        for (IDiagramElement el : elems) {
+            if (!(el instanceof IShapeUIModel)) continue;
+            IShapeUIModel s = (IShapeUIModel) el;
+            int[] b = savedBounds.get(shapeLayoutKey(s));
+            if (b == null) b = savedBounds.get(shapeNameKey(s));
+            if (b != null) {
+                int w = Math.max(b[2], s.getWidth());
+                int h = Math.max(b[3], s.getHeight());
+                s.setBounds(b[0], b[1], w, h);
+                restoredSet.add(s);
+                restoredShapes++;
+            }
+        }
+
+        for (IDiagramElement el : elems) {
+            if (!(el instanceof IConnectorUIModel)) continue;
+            IConnectorUIModel c = (IConnectorUIModel) el;
+            IShapeUIModel fs = c.getFromShape();
+            IShapeUIModel ts = c.getToShape();
+            if (fs == null || ts == null || !restoredSet.contains(fs) || !restoredSet.contains(ts)) continue;
+            String key = connectorLayoutKey(c, true);
+            Point[] pts = savedConnPoints.get(key);
+            Integer style = savedConnStyles.get(key);
+            if (pts == null) {
+                String fb = connectorLayoutKey(c, false);
+                pts = savedConnPoints.get(fb);
+                style = savedConnStyles.get(fb);
+            }
+            if (pts != null && pts.length >= 2) {
+                try {
+                    if (style != null) c.setConnectorStyle(style.intValue());
+                    c.clearPoints();
+                    for (Point p : pts) {
+                        c.addPoint(new Point(p.x, p.y));
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return restoredShapes;
     }
 
     private static void deleteExistingDiagramByName(IProject project, String dName) {
