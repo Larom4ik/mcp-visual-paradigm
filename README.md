@@ -344,3 +344,5 @@ uvx mcp-visual-paradigm --version        # Print version
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+<!-- mcp-name: io.github.Larom4ik/mcp-visual-paradigm -->

@@ -17,7 +17,7 @@ import shutil
 import sys
 from pathlib import Path
 
-__version__ = "2.0.1"
+__version__ = "2.0.2"
 PLUGIN_ID = "com.mcp.visualparadigm"
 
 

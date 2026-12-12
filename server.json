@@ -1,17 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Larom4ik/mcp-visual-paradigm",
-  "description": "MCP server and universal Java plugin for generating and inspecting UML and ER diagrams in Visual Paradigm (14.x-18.x+).",
+  "title": "MCP Visual Paradigm",
+  "description": "MCP server and universal Java plugin for UML & ER diagrams in Visual Paradigm (14.x-18.x+).",
   "repository": {
     "url": "https://github.com/Larom4ik/mcp-visual-paradigm",
     "source": "github"
   },
-  "version": "2.0.1",
+  "version": "2.0.2",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "mcp-visual-paradigm",
-      "version": "2.0.1",
+      "version": "2.0.2",
       "transport": {
         "type": "stdio"
       }

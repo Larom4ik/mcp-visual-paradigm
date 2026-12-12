@@ -2,7 +2,7 @@
 <plugin id="com.mcp.visualparadigm"
         name="MCP Visual Paradigm"
         description="Universal Live Sync bridge and Native OpenAPI renderer between MCP AI agents and Visual Paradigm (all versions)"
-        version="2.0.1"
+        version="2.0.2"
         provider-name="Larom4ik"
         class="com.mcp.visualparadigm.MCPPlugin">
 
