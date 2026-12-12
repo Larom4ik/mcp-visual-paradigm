@@ -2,6 +2,7 @@ package com.mcp.visualparadigm;
 
 import com.vp.plugin.ApplicationManager;
 import com.vp.plugin.DiagramManager;
+import com.vp.plugin.diagram.ICaptionUIModel;
 import com.vp.plugin.diagram.IConnectorUIModel;
 import com.vp.plugin.diagram.IDiagramElement;
 import com.vp.plugin.diagram.IDiagramTypeConstants;
@@ -12,7 +13,7 @@ import com.vp.plugin.diagram.IShapeUIModel;
 import com.vp.plugin.diagram.LayoutOption;
 import com.vp.plugin.diagram.connector.IAssociationUIModel;
 import com.vp.plugin.diagram.shape.IClassUIModel;
-import com.vp.plugin.diagram.shape.IComponentInterfaceUIModel;
+import com.vp.plugin.diagram.shape.IStructuredInterfaceUIModel;
 import com.vp.plugin.diagram.shape.ISystemUIModel;
 import com.vp.plugin.model.IActivation;
 import com.vp.plugin.model.IActivity;
@@ -1622,37 +1623,39 @@ public final class NativeDiagramRenderer {
             boolean isIface = interfaceIds.contains(id);
 
             if (isIface) {
+                IClass ifaceModel = factory.createClass();
+                setUniqueModelName(ifaceModel, name);
+                ifaceModel.addStereotype("Interface");
+                setDoc(ifaceModel, SimpleJson.str(c, "description", ""));
+                compModels.put(id, ifaceModel);
+                modelById.put(id, ifaceModel);
+
                 IDiagramElement rawElem = null;
                 try {
-                    rawElem = dm.createDiagramElement(diagram, IShapeTypeConstants.SHAPE_TYPE_COMPONENT_INTERFACE);
+                    rawElem = dm.createDiagramElement(diagram, IShapeTypeConstants.SHAPE_TYPE_STRUCTURED_INTERFACE);
                 } catch (Throwable ignored) {}
                 if (!(rawElem instanceof IShapeUIModel)) {
-                    // Fallback to IClass + Interface stereotype
-                    IClass fallbackIface = factory.createClass();
-                    fallbackIface.setName(name);
-                    fallbackIface.addStereotype("Interface");
-                    rawElem = dm.createDiagramElement(diagram, fallbackIface);
+                    rawElem = dm.createDiagramElement(diagram, ifaceModel);
                 }
                 if (!(rawElem instanceof IShapeUIModel)) continue;
                 IShapeUIModel shape = (IShapeUIModel) rawElem;
-                IModelElement ifaceModel = shape.getMetaModelElement();
-                if (ifaceModel != null) {
-                    setUniqueModelName(ifaceModel, name);
-                    setDoc(ifaceModel, SimpleJson.str(c, "description", ""));
-                    compModels.put(id, ifaceModel);
-                    modelById.put(id, ifaceModel);
-                }
                 try {
-                    if (shape instanceof IComponentInterfaceUIModel) {
-                        ((IComponentInterfaceUIModel) shape).setDisplayOption(IComponentInterfaceUIModel.DO_INTERFACE);
+                    shape.setModelElement(ifaceModel);
+                    if (shape instanceof IStructuredInterfaceUIModel) {
+                        ((IStructuredInterfaceUIModel) shape).setDisplayOption(IStructuredInterfaceUIModel.DO_INTERFACE);
                     } else if (shape instanceof IClassUIModel) {
                         ((IClassUIModel) shape).setInterfaceBall(true);
                     }
                 } catch (Throwable ignored) {}
                 int ix = SimpleJson.num(c, "x", 80);
                 int iy = SimpleJson.num(c, "y", 180);
-                shape.setBounds(ix, iy, 22, 22);
+                shape.setBounds(ix, iy, 20, 20);
                 try {
+                    ICaptionUIModel cap = shape.getCaptionUIModel();
+                    if (cap != null) {
+                        cap.setSide(ICaptionUIModel.SIDE_SOUTH);
+                    }
+                    shape.resetCaption();
                     shape.setRequestResetCaption(true);
                     shape.setRequestResetCaptionSize(true);
                 } catch (Throwable ignored) {}

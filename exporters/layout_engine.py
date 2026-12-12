@@ -1286,9 +1286,10 @@ class ComponentArchitectureLayout:
                 rs = _root_of(rel.source_id)
                 rt = _root_of(rel.target_id)
                 if rs in root_ids and rt in root_ids and rs != rt:
-                    # For Realization (Provider ..|> Interface), place Interface before Provider
+                    # Place Interface between Consumer (Usage) and Provider (Realization/Dependency)
                     # so flow reads left-to-right: Consumer -> Interface -> Provider -> Database
-                    if rel.type == "Realization":
+                    tgt_is_iface = state.components[rt].component_type == "Interface"
+                    if rel.type == "Realization" or (rel.type == "Dependency" and tgt_is_iface):
                         upstream, downstream = rt, rs
                     else:
                         upstream, downstream = rs, rt
@@ -1324,6 +1325,19 @@ class ComponentArchitectureLayout:
                     placements[nid] = p
                 curr_y += ch + self.row_gap_y
             curr_x += col_widths[col_idx] + self.col_gap_x
+
+        # Align standalone interfaces vertically with their Usage consumer so the socket "(" faces cleanly right
+        for comp in roots:
+            if comp.component_type != "Interface" or comp.id not in placements:
+                continue
+            usage_ys = [
+                placements[rel.source_id].y + placements[rel.source_id].height // 2
+                for rel in state.component_relations
+                if rel.target_id == comp.id and rel.type == "Usage" and rel.source_id in placements
+            ]
+            if usage_ys:
+                avg_y = sum(usage_ys) // len(usage_ys)
+                placements[comp.id].y = max(self.start_y, avg_y - placements[comp.id].height // 2)
 
         return placements
 
