@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-visual-paradigm"
-version = "2.0.0"
+version = "2.0.1"
 description = "MCP server and universal Java plugin for generating and inspecting UML and ER diagrams in Visual Paradigm (14.x-18.x+)."
 readme = "README.md"
 license = { text = "MIT" }
