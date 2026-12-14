@@ -27,15 +27,30 @@ PRIMITIVE_TYPES = {
 }
 
 
+MAX_SCAN_FILE_BYTES = 512 * 1024  # Skip oversized / minified bundle files
+
+
+def _is_skippable_file(p: Path) -> bool:
+    low = p.name.lower()
+    if low.endswith((".min.js", ".min.ts", ".bundle.js", ".d.ts")):
+        return True
+    try:
+        return p.stat().st_size > MAX_SCAN_FILE_BYTES
+    except OSError:
+        return True
+
+
 def _iter_source_files(root: Path, extensions: set[str], max_files: int = 80) -> list[Path]:
     if root.is_file():
-        return [root] if root.suffix.lower() in extensions else []
+        if (root.suffix.lower() in extensions or root.name.lower() == "schema.prisma") and not _is_skippable_file(root):
+            return [root]
+        return []
     files: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
         for fn in sorted(filenames):
             p = Path(dirpath) / fn
-            if p.suffix.lower() in extensions or fn.lower() == "schema.prisma":
+            if (p.suffix.lower() in extensions or fn.lower() == "schema.prisma") and not _is_skippable_file(p):
                 files.append(p)
                 if len(files) >= max_files:
                     return files
@@ -351,6 +366,7 @@ def _parse_sql_erd(file_path: Path) -> tuple[list[dict[str, Any]], list[str]]:
     entities: list[dict[str, Any]] = []
     relations: list[str] = []
     src = file_path.read_text(encoding="utf-8", errors="ignore")
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
     src = re.sub(r"--[^\n]*", "", src)
 
     for m in _SQL_CREATE_TABLE_RE.finditer(src):
@@ -548,6 +564,12 @@ def scan_codebase_to_spec(
         # Fallback: extract Python/C# model classes as ERD tables if no SQL/Prisma found
         if not entities:
             cls_spec, _ = scan_codebase_to_spec(str(root), diagram_type="class", max_files=max_files)
+            type_map = {
+                "int": "int4", "int32": "int4", "int64": "int8", "long": "int8", "short": "int2",
+                "bool": "bool", "boolean": "bool", "float": "float8", "double": "float8",
+                "decimal": "numeric(15, 2)", "datetime": "timestamp", "date": "date",
+                "uuid": "uuid", "guid": "uuid",
+            }
             for c in cls_spec.get("classes", [])[:20]:
                 if not c.get("attributes"):
                     continue
@@ -559,10 +581,22 @@ def scan_codebase_to_spec(
                         an_s = an.strip()
                         if an_s.lower() == "id":
                             continue
+                        base_t = re.sub(r"Optional\[(.+)\]", r"\1", at.strip()).rstrip("?").split(".")[-1].lower()
+                        sql_t = type_map.get(base_t, "varchar(255)")
                         fk_tag = " FK" if an_s.lower().endswith("_id") else ""
-                        cols.append(f"{an_s}: varchar(255){fk_tag}")
+                        cols.append(f"{an_s}: {sql_t}{fk_tag}")
                 entities.append({"name": c["name"], "columns": cols})
                 scanned += 1
+
+            # Auto-infer 1:N relations from *_id columns in fallback tables
+            ent_lookup = {e["name"].lower().rstrip("s"): e["name"] for e in entities}
+            for e in entities:
+                for col_s in e["columns"]:
+                    cname = col_s.split(":", 1)[0].strip().lower()
+                    if cname.endswith("_id"):
+                        ref = cname[:-3].rstrip("s")
+                        if ref in ent_lookup and ent_lookup[ref] != e["name"]:
+                            relations.append(f"{ent_lookup[ref]} 1:N {e['name']}")
 
         # Keep only relations whose endpoints exist
         ent_names = {e["name"].lower(): e["name"] for e in entities}

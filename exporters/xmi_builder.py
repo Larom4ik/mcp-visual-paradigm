@@ -453,8 +453,14 @@ class XMIBuilder:
         parent_elem: ET.Element,
         pkg: PackageNode,
         generalizations_by_source: dict[str, list[tuple[str, str]]],
-    ) -> ET.Element:
+        visited: Optional[set[str]] = None,
+    ) -> Optional[ET.Element]:
         """Emit a Package and recursively nest child packages and member classes."""
+        if visited is None:
+            visited = set()
+        if pkg.id in visited:
+            return None
+        visited = visited | {pkg.id}
         pkg_elem = ET.SubElement(
             parent_elem,
             "ownedMember",
@@ -486,9 +492,9 @@ class XMIBuilder:
 
         # 1. Nested sub-packages
         for sub_id in pkg.child_package_ids:
-            if sub_id in self.state.packages:
+            if sub_id in self.state.packages and sub_id not in visited:
                 sub_pkg = self.state.packages[sub_id]
-                self._emit_package_element(pkg_elem, sub_pkg, generalizations_by_source)
+                self._emit_package_element(pkg_elem, sub_pkg, generalizations_by_source, visited)
 
         # 2. Member classes inside this package
         for cid in pkg.class_ids:

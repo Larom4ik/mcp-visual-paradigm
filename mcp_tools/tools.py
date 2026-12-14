@@ -17,6 +17,7 @@ import base64
 import io
 import json
 import os
+import re
 import tempfile
 from typing import Annotated, Any, Literal, Optional
 
@@ -104,6 +105,35 @@ from exporters.xmi_builder import XMIBuilder
 # ---------------------------------------------------------
 # Normalizers
 # ---------------------------------------------------------
+
+def _safe_filename(name: str, default: str = "diagram") -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", (name or "").strip())
+    cleaned = cleaned.replace("..", "_").strip(" ._")
+    return (cleaned[:120] or default)
+
+
+def _looks_like_fk_column(cname: str) -> bool:
+    name = (cname or "").strip()
+    low = name.lower()
+    if low.endswith("_id") and len(low) > 3:
+        return True
+    if len(name) > 2 and name.endswith("Id") and name[-3].islower():
+        return low not in ("uuid", "guid")
+    return False
+
+
+def _creates_parent_cycle(nodes_map: dict[str, Any], attr: str, child_id: str, parent_id: str) -> bool:
+    if child_id == parent_id:
+        return True
+    curr: Optional[str] = parent_id
+    seen: set[str] = set()
+    while curr and curr in nodes_map and curr not in seen:
+        if curr == child_id:
+            return True
+        seen.add(curr)
+        curr = getattr(nodes_map[curr], attr, None)
+    return False
+
 
 def _norm_vis(vis: str) -> VisibilityType:
     m: dict[str, VisibilityType] = {
@@ -327,7 +357,7 @@ def _populate_erd(spec: dict[str, Any], warnings: list[str]) -> None:
                 is_pk = False
 
             # Auto-detect FK by naming convention if not PK
-            if not is_pk and not is_fk and (cname.lower().endswith("_id") or (cname.lower().endswith("id") and len(cname) > 2)):
+            if not is_pk and not is_fk and _looks_like_fk_column(cname):
                 is_fk = True
 
             ent.columns.append(
@@ -442,7 +472,7 @@ def _populate_states(spec: dict[str, Any], warnings: list[str]) -> None:
         if s.get("name") and parent_ref:
             st = state.find_state(s["name"])
             parent = state.find_state(str(parent_ref).strip())
-            if st and parent and st.id != parent.id:
+            if st and parent and not _creates_parent_cycle(state.states, "parent_state_id", st.id, parent.id):
                 st.parent_state_id = parent.id
 
     for t_raw in spec.get("transitions", spec.get("relations", [])):
@@ -533,7 +563,7 @@ def _populate_deployment(spec: dict[str, Any], warnings: list[str]) -> None:
         if name and parent_ref:
             node = state.find_deploy_node(name)
             parent = state.find_deploy_node(str(parent_ref).strip())
-            if node and parent and node.id != parent.id:
+            if node and parent and not _creates_parent_cycle(state.deployment_nodes, "parent_node_id", node.id, parent.id):
                 node.parent_node_id = parent.id
 
     # Artifacts
@@ -622,7 +652,7 @@ def _populate_components(spec: dict[str, Any], warnings: list[str]) -> None:
         if isinstance(p, dict) and p.get("name") and p.get("parent"):
             comp = state.find_component(p["name"].strip())
             parent = state.find_component(str(p["parent"]).strip())
-            if comp and parent and comp.id != parent.id:
+            if comp and parent and not _creates_parent_cycle(state.components, "parent_component_id", comp.id, parent.id):
                 comp.parent_component_id = parent.id
 
     for c in parsed:
@@ -631,7 +661,7 @@ def _populate_components(spec: dict[str, Any], warnings: list[str]) -> None:
         if name and parent_ref:
             comp = state.find_component(name)
             parent = state.find_component(str(parent_ref).strip())
-            if comp and parent and comp.id != parent.id:
+            if comp and parent and not _creates_parent_cycle(state.components, "parent_component_id", comp.id, parent.id):
                 comp.parent_component_id = parent.id
 
     # Pass 3: relations
@@ -747,11 +777,27 @@ def _wrap_with_vision_image(text: str, png_path: str) -> Any:
 def _maybe_attach_vision(text: str, bridge: Optional[dict[str, Any]], diagram_name: str = "") -> Any:
     if not bridge or not bridge.get("vision_enabled"):
         return text
-    tmp_png = os.path.join(tempfile.gettempdir(), "vp_mcp_vision_preview.png")
-    exp = export_vp_image(diagram_name=diagram_name or None, output_path=tmp_png)
-    if exp and exp.get("success") and exp.get("image_path") and os.path.exists(exp["image_path"]):
-        return _wrap_with_vision_image(text + "\nAI Vision: attached PNG preview.", exp["image_path"])
-    return text
+    fd, tmp_png = tempfile.mkstemp(prefix="vp_mcp_vision_", suffix=".png")
+    os.close(fd)
+    try:
+        exp = export_vp_image(diagram_name=diagram_name or None, output_path=tmp_png)
+        if exp and exp.get("success") and exp.get("image_path") and os.path.exists(exp["image_path"]):
+            return _wrap_with_vision_image(text + "\nAI Vision: attached PNG preview.", exp["image_path"])
+        return text
+    finally:
+        try:
+            if os.path.exists(tmp_png):
+                os.remove(tmp_png)
+        except OSError:
+            pass
+
+
+def _state_has_elements() -> bool:
+    return bool(
+        state.classes or state.packages or state.entities or state.actors or state.use_cases
+        or state.states or state.activity_nodes or state.deployment_nodes or state.components
+        or state.seq_lifelines
+    )
 
 
 def _sync_or_export(
@@ -809,7 +855,7 @@ def _sync_or_export(
 
     # Offline fallback or legacy plugin fallback
     if not export_path:
-        fallback_path = os.path.abspath(f"{state.name}.xmi")
+        fallback_path = os.path.abspath(f"{_safe_filename(state.name, 'ProjectModel')}.xmi")
         abs_xmi = XMIBuilder(state).export(fallback_path)
         if bridge:
             imp = import_xmi_in_vp(abs_xmi)
@@ -930,71 +976,82 @@ def build_diagram(
     if not isinstance(spec, dict):
         raise _MCPToolError("'spec' must be a dict.")
 
-    canonical = _norm_diagram_type(diagram_type)
-    state.snapshot(f"build {canonical}")
+    snap_taken = False
+    try:
+        canonical = _norm_diagram_type(diagram_type)
+        state.snapshot(f"build {canonical}")
+        snap_taken = True
 
-    # Apply saved user style defaults when not explicitly overridden
-    prof = style_memory.load()
-    eff_layout = layout if layout and layout != "auto" else prof.get("layout_mode", "auto")
-    eff_conn = connector_style or prof.get("connector_style", "rectilinear")
+        # Apply saved user style defaults when not explicitly overridden
+        prof = style_memory.load()
+        eff_layout = layout if layout and layout != "auto" else prof.get("layout_mode", "auto")
+        eff_conn = connector_style or prof.get("connector_style", "rectilinear")
 
-    proj_name = spec.get("project_name") or state.name or "ArchitectureProject"
-    if mode.strip().lower() == "replace":
-        state.clear(name=proj_name)
-    elif not state.name or state.name == "ProjectModel":
-        state.name = proj_name
+        proj_name = str(spec.get("project_name") or state.name or "ArchitectureProject").strip() or "ArchitectureProject"
+        if mode.strip().lower() == "replace":
+            state.clear(name=proj_name)
+        elif not state.name or state.name == "ProjectModel":
+            state.name = proj_name
 
-    if diagram_name and canonical != "Batch":
-        state.set_diagram_name(canonical, diagram_name)
+        if diagram_name and canonical != "Batch":
+            state.set_diagram_name(canonical, diagram_name)
 
-    warnings: list[str] = []
-    if canonical == "ClassDiagram":
-        _populate_classes(spec, warnings)
-    elif canonical == "ERDiagram":
-        _populate_erd(spec, warnings)
-    elif canonical == "UseCaseDiagram":
-        _populate_use_cases(spec, warnings)
-    elif canonical == "StateDiagram":
-        _populate_states(spec, warnings)
-    elif canonical == "ActivityDiagram":
-        _populate_activity(spec, warnings)
-    elif canonical == "DeploymentDiagram":
-        _populate_deployment(spec, warnings)
-    elif canonical == "ComponentDiagram":
-        _populate_components(spec, warnings)
-    elif canonical == "SequenceDiagram":
-        _populate_sequence(spec, warnings)
-    elif canonical == "Batch":
-        _populate_classes(spec, warnings)
-        _populate_erd(spec, warnings)
-        _populate_use_cases(spec, warnings)
-        _populate_states(spec, warnings)
-        _populate_activity(spec, warnings)
-        _populate_deployment(spec, warnings)
-        _populate_components(spec, warnings)
-        _populate_sequence(spec, warnings)
-    _populate_notes(spec)
+        warnings: list[str] = []
+        if canonical == "ClassDiagram":
+            _populate_classes(spec, warnings)
+        elif canonical == "ERDiagram":
+            _populate_erd(spec, warnings)
+        elif canonical == "UseCaseDiagram":
+            _populate_use_cases(spec, warnings)
+        elif canonical == "StateDiagram":
+            _populate_states(spec, warnings)
+        elif canonical == "ActivityDiagram":
+            _populate_activity(spec, warnings)
+        elif canonical == "DeploymentDiagram":
+            _populate_deployment(spec, warnings)
+        elif canonical == "ComponentDiagram":
+            _populate_components(spec, warnings)
+        elif canonical == "SequenceDiagram":
+            _populate_sequence(spec, warnings)
+        elif canonical == "Batch":
+            _populate_classes(spec, warnings)
+            _populate_erd(spec, warnings)
+            _populate_use_cases(spec, warnings)
+            _populate_states(spec, warnings)
+            _populate_activity(spec, warnings)
+            _populate_deployment(spec, warnings)
+            _populate_components(spec, warnings)
+            _populate_sequence(spec, warnings)
+        _populate_notes(spec)
 
-    lint_report = ArchitectureLinter(state).lint(auto_fix=True)
-    target_types = None if canonical == "Batch" else [canonical]
-    g_stats = arch_graph.sync_from_state(state, action_note=f"build {canonical}", diagram_types=target_types)
-    sync_msg, bridge, last_diag = _sync_or_export(
-        target_types,
-        layout=eff_layout,
-        connector_style=eff_conn,
-        export_path=export_path,
-        preserve_layout=preserve_layout,
-    )
+        lint_report = ArchitectureLinter(state).lint(auto_fix=True)
+        target_types = None if canonical == "Batch" else [canonical]
+        g_stats = arch_graph.sync_from_state(state, action_note=f"build {canonical}", diagram_types=target_types)
+        sync_msg, bridge, last_diag = _sync_or_export(
+            target_types,
+            layout=eff_layout,
+            connector_style=eff_conn,
+            export_path=export_path,
+            preserve_layout=preserve_layout,
+        )
 
-    out = [
-        f"OK [{canonical}] Project='{state.name}' | Graph(nodes={g_stats['nodes']}, cross_links={g_stats['cross_links']})",
-        sync_msg,
-    ]
-    if lint_report.fixed_count or lint_report.error_count:
-        out.append(f"Linter: errors={lint_report.error_count}, warnings={lint_report.warning_count}, auto_fixed={lint_report.fixed_count}")
-    if warnings:
-        out.append("Notes: " + "; ".join(warnings[:6]))
-    return _maybe_attach_vision("\n".join(out), bridge, diagram_name=last_diag or diagram_name)
+        out = [
+            f"OK [{canonical}] Project='{state.name}' | Graph(nodes={g_stats['nodes']}, cross_links={g_stats['cross_links']})",
+            sync_msg,
+        ]
+        if lint_report.fixed_count or lint_report.error_count:
+            out.append(f"Linter: errors={lint_report.error_count}, warnings={lint_report.warning_count}, auto_fixed={lint_report.fixed_count}")
+        if warnings:
+            out.append("Notes: " + "; ".join(warnings[:6]))
+        return _maybe_attach_vision("\n".join(out), bridge, diagram_name=last_diag or diagram_name)
+    except _MCPToolError:
+        if snap_taken:
+            state.undo()
+        raise
+    except Exception as e:
+        if snap_taken:
+            state.undo()
+        raise _MCPToolError(str(e)) from e
 
 
 def patch_diagram(
@@ -1025,6 +1082,7 @@ def patch_diagram(
     Side effects: saves an undo snapshot before mutating (`op='remove'` deletes an element and its relations; `op='clear'` resets the model; `op='undo'` restores the prior snapshot), updates `.vp-mcp/architecture_graph.json`, and re-renders touched diagrams in Visual Paradigm via 127.0.0.1:19842 when `sync=true`.
     Returns applied operations, warnings, Live Sync / Geometry Audit output, and optionally a PNG preview if VP's AI Vision toggle is enabled.
     """
+    snap_taken = False
     try:
         prof = style_memory.load()
         eff_conn = connector_style or prof.get("connector_style", "rectilinear")
@@ -1035,6 +1093,7 @@ def patch_diagram(
         has_non_undo = any(isinstance(i, dict) and str(i.get("op", "")).strip().lower() != "undo" for i in (ops or []))
         if has_non_undo:
             state.snapshot("patch")
+            snap_taken = True
 
         for item in ops or []:
             if not isinstance(item, dict):
@@ -1048,52 +1107,86 @@ def patch_diagram(
                 applied.append(f"undo ({restored_label})")
                 touched.clear()
             elif op == "clear":
-                state.clear(name=item.get("project_name", "ProjectModel"))
+                state.clear(name=str(item.get("project_name", "ProjectModel")))
                 applied.append("cleared project")
             elif op == "add_attribute":
-                cls = state.find_class(str(item.get("class", "")))
-                if cls:
-                    a = parse_class_attribute(item.get("attribute", item))
-                    if a.get("name"):
-                        cls.attributes.append(
-                            AttributeModel(
-                                name=a["name"],
-                                type=a.get("type", "string"),
-                                visibility=_norm_vis(a.get("visibility", "public")),
-                                multiplicity=a.get("multiplicity", ""),
-                            )
-                        )
-                        applied.append(f"+attr {cls.name}.{a['name']}")
-                        touched.add("ClassDiagram")
+                cls_ref = str(item.get("class", "")).strip()
+                cls = state.find_class(cls_ref)
+                if not cls:
+                    warnings.append(f"Class '{cls_ref}' not found.")
+                    continue
+                a = parse_class_attribute(item.get("attribute", item))
+                aname = (a.get("name") or "").strip()
+                if not aname:
+                    continue
+                if any(ex.name == aname for ex in cls.attributes):
+                    warnings.append(f"Attribute '{cls.name}.{aname}' already exists.")
+                    continue
+                vis = _norm_vis(a.get("visibility", "public"))
+                if cls.element_type == "Interface" and vis == "private":
+                    vis = "public"
+                    warnings.append(f"Interface '{cls.name}.{aname}': forced visibility to public.")
+                cls.attributes.append(
+                    AttributeModel(
+                        name=aname,
+                        type=str(a.get("type", "string")).strip(),
+                        visibility=vis,
+                        multiplicity=str(a.get("multiplicity", "")).strip(),
+                    )
+                )
+                applied.append(f"+attr {cls.name}.{aname}")
+                touched.add("ClassDiagram")
             elif op == "add_method":
-                cls = state.find_class(str(item.get("class", "")))
-                if cls:
-                    m = parse_class_method(item.get("method", item))
-                    if m.get("name"):
-                        params = [MethodParam(name=p["name"], type=p.get("type", "string")) for p in m.get("params", [])]
-                        cls.methods.append(MethodModel(name=m["name"], return_type=m.get("return_type", "void"), params=params))
-                        applied.append(f"+method {cls.name}.{m['name']}()")
-                        touched.add("ClassDiagram")
+                cls_ref = str(item.get("class", "")).strip()
+                cls = state.find_class(cls_ref)
+                if not cls:
+                    warnings.append(f"Class '{cls_ref}' not found.")
+                    continue
+                m = parse_class_method(item.get("method", item))
+                mname = (m.get("name") or "").strip()
+                if not mname:
+                    continue
+                if any(ex.name == mname for ex in cls.methods):
+                    warnings.append(f"Method '{cls.name}.{mname}()' already exists.")
+                    continue
+                params = [MethodParam(name=p["name"], type=p.get("type", "string")) for p in m.get("params", []) if isinstance(p, dict) and p.get("name")]
+                cls.methods.append(MethodModel(name=mname, return_type=str(m.get("return_type", "void")).strip(), params=params))
+                applied.append(f"+method {cls.name}.{mname}()")
+                touched.add("ClassDiagram")
             elif op == "add_column":
-                ent = state.find_entity(str(item.get("entity", item.get("table", ""))))
-                if ent:
-                    c = parse_er_column(item.get("column", item))
-                    if c.get("name"):
-                        is_pk = bool(c.get("is_pk", False))
-                        ent.columns.append(
-                            ColumnModel(
-                                name=c["name"],
-                                type=c.get("type", "varchar"),
-                                length=c.get("length"),
-                                scale=c.get("scale"),
-                                is_pk=is_pk,
-                                is_fk=bool(c.get("is_fk", False)),
-                                is_unique=False if is_pk else bool(c.get("is_unique", False)),
-                                is_nullable=False if is_pk else bool(c.get("is_nullable", True)),
-                            )
-                        )
-                        applied.append(f"+col {ent.name}.{c['name']}")
-                        touched.add("ERDiagram")
+                ent_ref = str(item.get("entity", item.get("table", ""))).strip()
+                ent = state.find_entity(ent_ref)
+                if not ent:
+                    warnings.append(f"Entity '{ent_ref}' not found.")
+                    continue
+                c = parse_er_column(item.get("column", item))
+                cname = (c.get("name") or "").strip()
+                if not cname:
+                    continue
+                if any(ex.name == cname for ex in ent.columns):
+                    warnings.append(f"Column '{ent.name}.{cname}' already exists.")
+                    continue
+                is_pk = bool(c.get("is_pk", c.get("is_primary_key", False)))
+                if is_pk and any(ex.is_pk for ex in ent.columns):
+                    warnings.append(f"Entity '{ent.name}': ignored duplicate PK flag on '{cname}'.")
+                    is_pk = False
+                is_fk = bool(c.get("is_fk", c.get("is_foreign_key", False)))
+                if not is_pk and not is_fk and _looks_like_fk_column(cname):
+                    is_fk = True
+                ent.columns.append(
+                    ColumnModel(
+                        name=cname,
+                        type=str(c.get("type", "varchar")).strip(),
+                        length=c.get("length"),
+                        scale=c.get("scale"),
+                        is_pk=is_pk,
+                        is_fk=is_fk,
+                        is_unique=False if is_pk else bool(c.get("is_unique", c.get("unique", False))),
+                        is_nullable=False if is_pk else bool(c.get("is_nullable", True)),
+                    )
+                )
+                applied.append(f"+col {ent.name}.{cname}")
+                touched.add("ERDiagram")
             elif op == "add_relation":
                 diag = _norm_diagram_type(item.get("diagram", "class"))
                 rel_val = item.get("relation", item)
@@ -1111,6 +1204,8 @@ def patch_diagram(
                     _populate_deployment({"paths": [rel_val]}, warnings)
                 elif diag == "ComponentDiagram":
                     _populate_components({"relations": [rel_val]}, warnings)
+                elif diag == "SequenceDiagram":
+                    _populate_sequence({"messages": [rel_val]}, warnings)
                 applied.append(f"+rel ({diag})")
                 touched.add(diag)
             elif op == "add_note":
@@ -1118,40 +1213,29 @@ def patch_diagram(
                     state.add_note(text=str(item["text"]), target=item.get("target") or item.get("attached_to"))
                     applied.append("+note")
             elif op == "set_doc":
-                node = state.update_element_description(str(item.get("element", "")), str(item.get("documentation", "")))
+                ref = str(item.get("element", "")).strip()
+                node = state.update_element_description(ref, str(item.get("documentation", "")))
                 if node:
                     applied.append(f"doc {getattr(node, 'name', '')}")
+                else:
+                    warnings.append(f"Element '{ref}' not found.")
             elif op == "remove":
                 ref = str(item.get("element", "")).strip()
-                node = state.find_node_by_name(ref) or state.find_node_by_id(ref)
+                node, rem_touched = state.remove_element(ref)
                 if node:
-                    nid = node.id
-                    for coll, d_tag in (
-                        (state.classes, "ClassDiagram"),
-                        (state.packages, "ClassDiagram"),
-                        (state.entities, "ERDiagram"),
-                        (state.actors, "UseCaseDiagram"),
-                        (state.use_cases, "UseCaseDiagram"),
-                        (state.states, "StateDiagram"),
-                        (state.activity_nodes, "ActivityDiagram"),
-                        (state.activity_partitions, "ActivityDiagram"),
-                        (state.deployment_nodes, "DeploymentDiagram"),
-                        (state.deployment_artifacts, "DeploymentDiagram"),
-                        (state.components, "ComponentDiagram"),
-                        (state.notes, "ClassDiagram"),
-                    ):
-                        if nid in coll:
-                            del coll[nid]
-                            touched.add(d_tag)
-                    state.relations = [r for r in state.relations if r.source_id != nid and r.target_id != nid]
+                    touched.update(rem_touched)
                     applied.append(f"-removed {getattr(node, 'name', ref)}")
+                else:
+                    warnings.append(f"Element '{ref}' not found.")
+            else:
+                warnings.append(f"Unknown patch op '{op}'.")
 
         if applied:
             arch_graph.sync_from_state(state, action_note=f"patch ({len(applied)} ops)")
         res_lines = [f"Applied {len(applied)} patch op(s): {', '.join(applied)}"]
         if warnings:
             res_lines.append("Warnings: " + "; ".join(warnings))
-        if sync and applied:
+        if sync and applied and _state_has_elements():
             sync_msg, bridge, last_diag = _sync_or_export(
                 list(touched) if touched else None,
                 layout=layout,
@@ -1162,8 +1246,12 @@ def patch_diagram(
             return _maybe_attach_vision("\n".join(res_lines), bridge, diagram_name=last_diag)
         return "\n".join(res_lines)
     except _MCPToolError:
+        if snap_taken:
+            state.undo()
         raise
     except Exception as e:
+        if snap_taken:
+            state.undo()
         raise _MCPToolError(str(e)) from e
 
 
@@ -1309,34 +1397,42 @@ def export_diagram(
     Side effects: writes a local `.xmi` or `.png` file, or renders into an open Visual Paradigm project (`live` and `png` require VP Live Sync on 127.0.0.1:19842).
     Returns the exported file path, Live Sync / Geometry Audit result, and the PNG image content when `return_image=true` (or VP's AI Vision toggle is enabled).
     """
-    fmt = (format or "live").strip().lower()
-    if fmt == "live":
-        sync_msg, bridge, last_diag = _sync_or_export(None, layout=layout, connector_style=connector_style)
-        return _maybe_attach_vision(sync_msg, bridge, diagram_name=last_diag or diagram_name)
-    if fmt == "xmi":
-        out_path = filepath.strip() if filepath else f"{state.name}.xmi"
-        if not out_path.lower().endswith(".xmi"):
-            out_path += ".xmi"
-        abs_path = XMIBuilder(state).export(out_path)
-        return f"Exported XMI 2.1: {abs_path}"
-    if fmt == "png":
-        target = os.path.abspath(filepath) if filepath else os.path.abspath(f"{state.name}_{(diagram_name or 'diagram').replace(' ', '_')}.png")
-        res = export_vp_image(diagram_name=diagram_name or None, output_path=target)
-        if not res:
-            raise _MCPToolError(f"Visual Paradigm Live Sync plugin is not running at {get_vp_bridge_url()}.")
-        if res.get("success"):
-            img_path = str(res.get("image_path") or target)
-            msg = f"Exported PNG '{res.get('diagram')}': {img_path}"
-            if return_image is None:
-                bridge = check_vp_bridge()
-                want_img = bool(bridge and bridge.get("vision_enabled"))
-            else:
-                want_img = bool(return_image)
-            if want_img and os.path.exists(img_path):
-                return _wrap_with_vision_image(msg, img_path)
-            return msg
-        raise _MCPToolError(res.get("error", "PNG export failed"))
-    raise _MCPToolError(f"Unknown format '{format}'. Use 'live', 'xmi', or 'png'.")
+    try:
+        fmt = (format or "live").strip().lower()
+        if fmt == "live":
+            sync_msg, bridge, last_diag = _sync_or_export(None, layout=layout, connector_style=connector_style)
+            return _maybe_attach_vision(sync_msg, bridge, diagram_name=last_diag or diagram_name)
+        if fmt == "xmi":
+            out_path = filepath.strip() if filepath else f"{_safe_filename(state.name, 'ProjectModel')}.xmi"
+            if not out_path.lower().endswith(".xmi"):
+                out_path += ".xmi"
+            abs_path = XMIBuilder(state).export(out_path)
+            return f"Exported XMI 2.1: {abs_path}"
+        if fmt == "png":
+            safe_base = f"{_safe_filename(state.name, 'ProjectModel')}_{_safe_filename(diagram_name or 'diagram', 'diagram')}.png"
+            target = os.path.abspath(filepath.strip()) if filepath and filepath.strip() else os.path.abspath(safe_base)
+            if not target.lower().endswith(".png"):
+                target += ".png"
+            res = export_vp_image(diagram_name=diagram_name or None, output_path=target)
+            if not res:
+                raise _MCPToolError(f"Visual Paradigm Live Sync plugin is not running at {get_vp_bridge_url()}.")
+            if res.get("success"):
+                img_path = str(res.get("image_path") or target)
+                msg = f"Exported PNG '{res.get('diagram')}': {img_path}"
+                if return_image is None:
+                    bridge = check_vp_bridge()
+                    want_img = bool(bridge and bridge.get("vision_enabled"))
+                else:
+                    want_img = bool(return_image)
+                if want_img and os.path.exists(img_path):
+                    return _wrap_with_vision_image(msg, img_path)
+                return msg
+            raise _MCPToolError(res.get("error", "PNG export failed"))
+        raise _MCPToolError(f"Unknown format '{format}'. Use 'live', 'xmi', or 'png'.")
+    except _MCPToolError:
+        raise
+    except Exception as e:
+        raise _MCPToolError(str(e)) from e
 
 
 def get_blueprint(
@@ -1354,8 +1450,11 @@ def get_blueprint(
     Use when you need a complete reference payload for `build_diagram`; read the `vp://dsl-guide` resource instead for compact 1-line syntax shorthands.
     Read-only in-memory lookup with no side effects or Visual Paradigm dependency. Returns formatted JSON ready to adapt for `build_diagram`.
     """
-    bp = _get_blueprint_dict(diagram_type, domain=domain)
-    return json.dumps(bp, ensure_ascii=False, indent=2)
+    try:
+        bp = _get_blueprint_dict(diagram_type, domain=domain)
+        return json.dumps(bp, ensure_ascii=False, indent=2)
+    except Exception as e:
+        raise _MCPToolError(str(e)) from e
 
 
 def scan_codebase(
@@ -1428,6 +1527,20 @@ def project_memory(
     Side effects: read-only for `summary`/`query`/`impact`/`timeline`; writes to `.vp-mcp/architecture_graph.json` or `style_profile.json` for mutating actions (`clear` wipes the project graph; `learn_style`/`sync_vp` require VP Live Sync on 127.0.0.1:19842).
     Returns a compact text report tailored to the selected action.
     """
+    try:
+        return _run_project_memory(action=action, target=target, data=data, scope=scope)
+    except _MCPToolError:
+        raise
+    except Exception as e:
+        raise _MCPToolError(str(e)) from e
+
+
+def _run_project_memory(
+    action: str,
+    target: str,
+    data: Optional[dict[str, Any]],
+    scope: str,
+) -> str:
     act = (action or "summary").strip().lower()
     if act == "summary":
         return style_memory.to_compact_text() + "\n\n" + arch_graph.to_compact_summary()

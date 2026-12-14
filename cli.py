@@ -76,10 +76,16 @@ def install_plugin(target_dir: str | None = None) -> int:
 
 
 def uninstall_plugin(target_dir: str | None = None) -> int:
-    dest = Path(target_dir) if target_dir else (_vp_plugins_root() / PLUGIN_ID)
+    dest = Path(target_dir).resolve() if target_dir else (_vp_plugins_root() / PLUGIN_ID)
     if not dest.exists():
         print(f"Plugin is not installed at {dest}.")
         return 0
+    if not (dest / "plugin.xml").exists():
+        print(
+            f"ERROR: Refusing to remove '{dest}' because plugin.xml was not found inside it.",
+            file=sys.stderr,
+        )
+        return 1
     shutil.rmtree(dest)
     print(f"Removed Visual Paradigm plugin from {dest}. Restart Visual Paradigm to apply.")
     return 0

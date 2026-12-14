@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -79,13 +81,22 @@ def _score_text(query_tokens: list[str], raw_query: str, text: str) -> float:
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    tmp = path.parent / f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 class StyleMemory:
     def __init__(self, project_dir: Optional[str] = None) -> None:
+        self._lock = threading.RLock()
         self.project_dir = Path(project_dir) if project_dir else Path.cwd()
         self.global_path = Path.home() / ".vp-mcp" / "style_profile.json"
         self.project_path = self.project_dir / ".vp-mcp" / "style_profile.json"
@@ -259,6 +270,7 @@ class StyleMemory:
 
 class ArchitectureKnowledgeGraph:
     def __init__(self, project_dir: Optional[str] = None) -> None:
+        self._lock = threading.RLock()
         self.project_dir = Path(project_dir) if project_dir else Path.cwd()
         self.graph_path = self.project_dir / ".vp-mcp" / "architecture_graph.json"
         self.project_name = "ProjectModel"
@@ -330,18 +342,35 @@ class ArchitectureKnowledgeGraph:
             ]
 
     def save(self) -> Path:
-        self.updated_at = _utc_now()
-        payload = {
-            "project_name": self.project_name,
-            "updated_at": self.updated_at,
-            "nodes": self.nodes,
-            "edges": self.edges[-400:],
-            "observations": self.observations[-100:],
-            "tasks": self.tasks,
-            "episodes": self.episodes[-100:],
-        }
-        _atomic_write_json(self.graph_path, payload)
-        return self.graph_path
+        with self._lock:
+            self.updated_at = _utc_now()
+            payload = {
+                "project_name": self.project_name,
+                "updated_at": self.updated_at,
+                "nodes": self.nodes,
+                "edges": self.edges[-400:],
+                "observations": self.observations[-100:],
+                "tasks": self.tasks,
+                "episodes": self.episodes[-100:],
+            }
+            _atomic_write_json(self.graph_path, payload)
+            return self.graph_path
+
+    def _retire_missing_nodes(self, diagram: str, active_keys: set[str]) -> int:
+        now = _utc_now()
+        retired = 0
+        for nk, node in self.nodes.items():
+            if node.get("deleted_at") or diagram not in node.get("diagrams", []):
+                continue
+            if nk not in active_keys:
+                remaining = [d for d in node["diagrams"] if d != diagram]
+                if remaining:
+                    node["diagrams"] = remaining
+                else:
+                    node["deleted_at"] = now
+                node["updated_at"] = now
+                retired += 1
+        return retired
 
     def clear(self) -> None:
         self.nodes.clear()
@@ -545,48 +574,63 @@ class ArchitectureKnowledgeGraph:
             touched_diagrams.append(dname)
             touched_types.add("class")
             sigs: set[tuple[str, str, str, str]] = set()
+            seen_keys: set[str] = set()
             for pid, pkg in state.packages.items():
                 parent_name = state.packages[pkg.parent_package_id].name if pkg.parent_package_id in state.packages else ""
-                id_to_key[pid] = _track(self._upsert_node("package", pkg.name, dname, parent=parent_name))
+                k = _track(self._upsert_node("package", pkg.name, dname, parent=parent_name))
+                id_to_key[pid] = k
+                seen_keys.add(k)
             for cid, cls in state.classes.items():
                 parent_name = state.packages[cls.package_id].name if cls.package_id in state.packages else ""
                 kind = "interface" if cls.element_type == "Interface" else "class"
                 members = [f"{a.name}:{a.type}" for a in cls.attributes] + [f"{m.name}()" for m in cls.methods]
                 tags = ["abstract"] if cls.is_abstract else []
-                id_to_key[cid] = _track(self._upsert_node(kind, cls.name, dname, members=members, parent=parent_name, tags=tags))
+                k = _track(self._upsert_node(kind, cls.name, dname, members=members, parent=parent_name, tags=tags))
+                id_to_key[cid] = k
+                seen_keys.add(k)
             for rel in state.class_relations:
                 sig = self._upsert_edge(id_to_key.get(rel.source_id, ""), id_to_key.get(rel.target_id, ""), rel.type, rel.name, dname)
                 if sig:
                     sigs.add(sig)
             closed_edges += self._close_missing_edges(dname, sigs)
+            self._retire_missing_nodes(dname, seen_keys)
 
         if state.entities:
             dname = state.diagram_names.get("ERDiagram", "ER Diagram")
             touched_diagrams.append(dname)
             touched_types.add("erd")
             sigs = set()
+            seen_keys = set()
             for eid, ent in state.entities.items():
                 cols = [
                     f"{c.name}:{c.type}" + (" PK" if c.is_pk else "") + (" FK" if c.is_fk else "")
                     for c in ent.columns
                 ]
-                id_to_key[eid] = _track(self._upsert_node("table", ent.name, dname, members=cols))
+                k = _track(self._upsert_node("table", ent.name, dname, members=cols))
+                id_to_key[eid] = k
+                seen_keys.add(k)
             for rel in state.er_relations:
                 sig = self._upsert_edge(id_to_key.get(rel.source_id, ""), id_to_key.get(rel.target_id, ""), f"FK:{rel.type}", "", dname)
                 if sig:
                     sigs.add(sig)
             closed_edges += self._close_missing_edges(dname, sigs)
+            self._retire_missing_nodes(dname, seen_keys)
 
         if state.actors or state.use_cases:
             dname = state.diagram_names.get("UseCaseDiagram", "Use Case Diagram")
             touched_diagrams.append(dname)
             touched_types.add("use_case")
             sigs = set()
+            seen_keys = set()
             sb_name = state.system_boundary.name if state.system_boundary else ""
             for aid, act in state.actors.items():
-                id_to_key[aid] = _track(self._upsert_node("actor", act.name, dname))
+                k = _track(self._upsert_node("actor", act.name, dname))
+                id_to_key[aid] = k
+                seen_keys.add(k)
             for uid, uc in state.use_cases.items():
-                id_to_key[uid] = _track(self._upsert_node("use_case", uc.name, dname, parent=sb_name))
+                k = _track(self._upsert_node("use_case", uc.name, dname, parent=sb_name))
+                id_to_key[uid] = k
+                seen_keys.add(k)
             for rel in state.uc_relations:
                 sig = self._upsert_edge(
                     id_to_key.get(rel.source_id, ""),
@@ -598,34 +642,44 @@ class ArchitectureKnowledgeGraph:
                 if sig:
                     sigs.add(sig)
             closed_edges += self._close_missing_edges(dname, sigs)
+            self._retire_missing_nodes(dname, seen_keys)
 
         if state.components:
             dname = state.diagram_names.get("ComponentDiagram", "Component Diagram")
             touched_diagrams.append(dname)
             touched_types.add("component")
             sigs = set()
+            seen_keys = set()
             for cid, comp in state.components.items():
                 parent_name = state.components[comp.parent_component_id].name if comp.parent_component_id in state.components else ""
                 kind = "package" if comp.component_type == "Package" else ("interface" if comp.component_type == "Interface" else "component")
                 tags = [comp.stereotype] if comp.stereotype else []
-                id_to_key[cid] = _track(self._upsert_node(kind, comp.name, dname, parent=parent_name, tags=tags))
+                k = _track(self._upsert_node(kind, comp.name, dname, parent=parent_name, tags=tags))
+                id_to_key[cid] = k
+                seen_keys.add(k)
             for rel in state.component_relations:
                 sig = self._upsert_edge(id_to_key.get(rel.source_id, ""), id_to_key.get(rel.target_id, ""), rel.type, rel.name, dname)
                 if sig:
                     sigs.add(sig)
             closed_edges += self._close_missing_edges(dname, sigs)
+            self._retire_missing_nodes(dname, seen_keys)
 
         if state.deployment_nodes or state.deployment_artifacts:
             dname = state.diagram_names.get("DeploymentDiagram", "Deployment Diagram")
             touched_diagrams.append(dname)
             touched_types.add("deployment")
             sigs = set()
+            seen_keys = set()
             for nid, dn in state.deployment_nodes.items():
                 parent_name = state.deployment_nodes[dn.parent_node_id].name if dn.parent_node_id in state.deployment_nodes else ""
-                id_to_key[nid] = _track(self._upsert_node("deploy_node", dn.name, dname, parent=parent_name, tags=[dn.node_type]))
+                k = _track(self._upsert_node("deploy_node", dn.name, dname, parent=parent_name, tags=[dn.node_type]))
+                id_to_key[nid] = k
+                seen_keys.add(k)
             for aid, art in state.deployment_artifacts.items():
                 host_name = state.deployment_nodes[art.deployed_on_node_id].name if art.deployed_on_node_id in state.deployment_nodes else ""
-                id_to_key[aid] = _track(self._upsert_node("artifact", art.name, dname, parent=host_name))
+                k = _track(self._upsert_node("artifact", art.name, dname, parent=host_name))
+                id_to_key[aid] = k
+                seen_keys.add(k)
             for rel in state.deployment_relations:
                 sig = self._upsert_edge(
                     id_to_key.get(rel.source_id, ""),
@@ -637,36 +691,49 @@ class ArchitectureKnowledgeGraph:
                 if sig:
                     sigs.add(sig)
             closed_edges += self._close_missing_edges(dname, sigs)
+            self._retire_missing_nodes(dname, seen_keys)
 
         if state.states:
             dname = state.diagram_names.get("StateDiagram", "State Diagram")
             touched_diagrams.append(dname)
             touched_types.add("state")
+            seen_keys = set()
             for sid, st in state.states.items():
                 if st.type == "State":
-                    id_to_key[sid] = _track(self._upsert_node("state", st.name, dname))
+                    k = _track(self._upsert_node("state", st.name, dname))
+                    id_to_key[sid] = k
+                    seen_keys.add(k)
+            self._retire_missing_nodes(dname, seen_keys)
 
         if state.activity_nodes:
             dname = state.diagram_names.get("ActivityDiagram", "Activity Diagram")
             touched_diagrams.append(dname)
             touched_types.add("activity")
+            seen_keys = set()
             for aid, act_n in state.activity_nodes.items():
                 if act_n.type == "Action":
-                    id_to_key[aid] = _track(self._upsert_node("action", act_n.name, dname))
+                    k = _track(self._upsert_node("action", act_n.name, dname))
+                    id_to_key[aid] = k
+                    seen_keys.add(k)
+            self._retire_missing_nodes(dname, seen_keys)
 
         if state.seq_lifelines:
             dname = state.diagram_names.get("SequenceDiagram", "Sequence Diagram")
             touched_diagrams.append(dname)
             touched_types.add("sequence")
             sigs = set()
+            seen_keys = set()
             for lid, lf in state.seq_lifelines.items():
                 kind = "actor" if lf.lifeline_type == "Actor" else "lifeline"
-                id_to_key[lid] = _track(self._upsert_node(kind, lf.name, dname))
+                k = _track(self._upsert_node(kind, lf.name, dname))
+                id_to_key[lid] = k
+                seen_keys.add(k)
             for msg in state.seq_messages:
                 sig = self._upsert_edge(id_to_key.get(msg.source_id, ""), id_to_key.get(msg.target_id, ""), f"Message:{msg.kind}", msg.name, dname)
                 if sig:
                     sigs.add(sig)
             closed_edges += self._close_missing_edges(dname, sigs)
+            self._retire_missing_nodes(dname, seen_keys)
 
         bridges = self._infer_cross_diagram_links()
         if diagram_types:
@@ -792,8 +859,9 @@ class ArchitectureKnowledgeGraph:
         bridges = self._infer_cross_diagram_links()
         if drift:
             summary = f"VP live edits detected ({len(drift)}): " + "; ".join(drift[:6])
+            next_obs_id = max((int(o.get("id", 0)) for o in self.observations), default=0) + 1
             self.observations.append({
-                "id": len(self.observations) + 1,
+                "id": next_obs_id,
                 "entity_key": "",
                 "category": "drift",
                 "content": summary,

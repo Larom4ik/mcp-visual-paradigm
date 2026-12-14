@@ -20,6 +20,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * Pure Java 8 socket HTTP server for Visual Paradigm Live Sync.
@@ -38,6 +41,10 @@ public class MCPSyncServer {
 
     public static final int DEFAULT_PORT = 19842;
     public static final String PROTOCOL_VERSION = "2.0";
+    private static final int MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MB
+    private static final int MAX_LINE_BYTES = 8192;
+    private static final int MAX_HEADERS = 64;
+    private static final int MAX_WORKERS = 8;
 
     public static int resolvePort() {
         String raw = System.getenv("VP_MCP_PORT");
@@ -59,6 +66,7 @@ public class MCPSyncServer {
 
     private ServerSocket serverSocket;
     private Thread serverThread;
+    private ExecutorService workerPool;
     private volatile boolean running = false;
     private volatile boolean visionEnabled = false;
     private int port = DEFAULT_PORT;
@@ -101,6 +109,14 @@ public class MCPSyncServer {
         serverSocket = new ServerSocket();
         serverSocket.setReuseAddress(true);
         serverSocket.bind(new InetSocketAddress("127.0.0.1", port));
+        workerPool = Executors.newFixedThreadPool(MAX_WORKERS, new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "MCP-Client-Handler");
+                t.setDaemon(true);
+                return t;
+            }
+        });
         running = true;
 
         serverThread = new Thread(new Runnable() {
@@ -125,6 +141,10 @@ public class MCPSyncServer {
                 serverSocket.close();
             }
         } catch (Exception ignored) {}
+        if (workerPool != null) {
+            workerPool.shutdownNow();
+            workerPool = null;
+        }
         serverSocket = null;
         serverThread = null;
         System.out.println("[MCP Plugin] Live Sync Server stopped.");
@@ -134,20 +154,33 @@ public class MCPSyncServer {
         while (running && serverSocket != null && !serverSocket.isClosed()) {
             try {
                 final Socket client = serverSocket.accept();
-                Thread worker = new Thread(new Runnable() {
-                    @Override
-                    public void run() {
-                        handleClient(client);
-                    }
-                }, "MCP-Client-Handler");
-                worker.setDaemon(true);
-                worker.start();
+                ExecutorService pool = workerPool;
+                if (pool != null && !pool.isShutdown()) {
+                    pool.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            handleClient(client);
+                        }
+                    });
+                } else {
+                    try { client.close(); } catch (IOException ignored) {}
+                }
             } catch (IOException e) {
                 if (!running) {
                     break;
                 }
             }
         }
+    }
+
+    private static boolean isAllowedHost(String hostHeader) {
+        if (hostHeader == null || hostHeader.trim().isEmpty()) {
+            return true;
+        }
+        String h = hostHeader.trim().toLowerCase();
+        return h.equals("127.0.0.1") || h.startsWith("127.0.0.1:")
+                || h.equals("localhost") || h.startsWith("localhost:")
+                || h.equals("[::1]") || h.startsWith("[::1]:");
     }
 
     /**
@@ -161,34 +194,75 @@ public class MCPSyncServer {
 
             s.setSoTimeout(15000);
 
-            String requestLine = readAsciiLine(in);
+            String requestLine;
+            try {
+                requestLine = readAsciiLine(in);
+            } catch (IllegalArgumentException ex) {
+                sendJson(out, 414, "URI Too Long", errorMap(ex.getMessage()));
+                return;
+            }
             if (requestLine == null || requestLine.trim().isEmpty()) {
                 return;
             }
 
             String[] parts = requestLine.split(" ");
             if (parts.length < 2) {
+                sendJson(out, 400, "Bad Request", errorMap("Malformed HTTP request line"));
                 return;
             }
             String method = parts[0].toUpperCase();
             String uri = parts[1];
 
-            // Read headers
+            // Read headers with strict count and line-length bounds
             Map<String, String> headers = new HashMap<String, String>();
             int contentLength = 0;
+            boolean badContentLength = false;
+            int headerCount = 0;
             String headerLine;
-            while ((headerLine = readAsciiLine(in)) != null && !headerLine.isEmpty()) {
-                int colon = headerLine.indexOf(':');
-                if (colon > 0) {
-                    String key = headerLine.substring(0, colon).trim().toLowerCase();
-                    String val = headerLine.substring(colon + 1).trim();
-                    headers.put(key, val);
-                    if ("content-length".equals(key)) {
-                        try {
-                            contentLength = Integer.parseInt(val);
-                        } catch (NumberFormatException ignored) {}
+            try {
+                while ((headerLine = readAsciiLine(in)) != null && !headerLine.isEmpty()) {
+                    if (++headerCount > MAX_HEADERS) {
+                        sendJson(out, 431, "Request Header Fields Too Large", errorMap("Too many HTTP headers"));
+                        return;
+                    }
+                    int colon = headerLine.indexOf(':');
+                    if (colon > 0) {
+                        String key = headerLine.substring(0, colon).trim().toLowerCase();
+                        String val = headerLine.substring(colon + 1).trim();
+                        headers.put(key, val);
+                        if ("content-length".equals(key)) {
+                            try {
+                                contentLength = Integer.parseInt(val);
+                                if (contentLength < 0) {
+                                    badContentLength = true;
+                                }
+                            } catch (NumberFormatException ex) {
+                                badContentLength = true;
+                            }
+                        }
                     }
                 }
+            } catch (IllegalArgumentException ex) {
+                sendJson(out, 431, "Request Header Fields Too Large", errorMap(ex.getMessage()));
+                return;
+            }
+
+            // Anti-CSRF & anti-DNS-rebinding: reject browser cross-origin and non-loopback Host requests
+            if (headers.containsKey("origin")) {
+                sendJson(out, 403, "Forbidden", errorMap("Cross-origin browser requests are not permitted"));
+                return;
+            }
+            if (!isAllowedHost(headers.get("host"))) {
+                sendJson(out, 403, "Forbidden", errorMap("Invalid Host header; only loopback access is permitted"));
+                return;
+            }
+            if (badContentLength) {
+                sendJson(out, 400, "Bad Request", errorMap("Invalid Content-Length header"));
+                return;
+            }
+            if (contentLength > MAX_BODY_BYTES) {
+                sendJson(out, 413, "Payload Too Large", errorMap("Request body exceeds 10 MB limit"));
+                return;
             }
 
             // Read exact byte count of body
@@ -204,11 +278,6 @@ public class MCPSyncServer {
                 body = new String(buf, 0, offset, StandardCharsets.UTF_8);
             }
 
-            if ("OPTIONS".equals(method)) {
-                sendResponse(out, 204, "No Content", "text/plain", "");
-                return;
-            }
-
             String path = uri;
             String query = "";
             int qIdx = uri.indexOf('?');
@@ -218,18 +287,25 @@ public class MCPSyncServer {
             }
 
             if ("/health".equals(path) || "/status".equals(path)) {
+                if (!"GET".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use GET for " + path)); return; }
                 handleHealth(out);
-            } else if ("/sync_ui".equals(path)) {
-                handleSyncUi(out);
             } else if ("/project".equals(path)) {
+                if (!"GET".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use GET for /project")); return; }
                 handleProject(out, query);
+            } else if ("/sync_ui".equals(path)) {
+                if (!"POST".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use POST for /sync_ui")); return; }
+                handleSyncUi(out);
             } else if ("/render".equals(path)) {
+                if (!"POST".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use POST for /render")); return; }
                 handleRender(out, body);
             } else if ("/layout".equals(path)) {
+                if (!"POST".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use POST for /layout")); return; }
                 handleLayout(out, body);
             } else if ("/import".equals(path)) {
+                if (!"POST".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use POST for /import")); return; }
                 handleImport(out, query, body);
             } else if ("/export_image".equals(path)) {
+                if (!"POST".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use POST for /export_image")); return; }
                 handleExportImage(out, query, body);
             } else {
                 sendJson(out, 404, "Not Found", errorMap("Unknown endpoint: " + path));
@@ -250,6 +326,9 @@ public class MCPSyncServer {
                 break;
             }
             if (b != '\r') {
+                if (baos.size() >= MAX_LINE_BYTES) {
+                    throw new IllegalArgumentException("HTTP line exceeds maximum allowed length");
+                }
                 baos.write(b);
             }
         }
@@ -392,9 +471,14 @@ public class MCPSyncServer {
             sendJson(out, 400, "Bad Request", errorMap("Missing 'file' parameter"));
             return;
         }
+        String lowerImport = filePath.trim().toLowerCase();
+        if (!lowerImport.endsWith(".xmi") && !lowerImport.endsWith(".xml")) {
+            sendJson(out, 400, "Bad Request", errorMap("Only .xmi and .xml files may be imported"));
+            return;
+        }
 
-        final File targetFile = new File(filePath);
-        if (!targetFile.exists()) {
+        final File targetFile = new File(filePath.trim());
+        if (!targetFile.exists() || !targetFile.isFile()) {
             sendJson(out, 404, "Not Found", errorMap("File not found: " + filePath));
             return;
         }
@@ -460,13 +544,12 @@ public class MCPSyncServer {
 
         if (filePath == null || filePath.trim().isEmpty()) {
             filePath = System.getProperty("java.io.tmpdir") + File.separator + "vp_diagram_" + System.currentTimeMillis() + ".png";
+        } else if (!filePath.trim().toLowerCase().endsWith(".png")) {
+            sendJson(out, 400, "Bad Request", errorMap("Export image path must end with .png"));
+            return;
         }
 
-        final File targetFile = new File(filePath);
-        if (targetFile.getParentFile() != null && !targetFile.getParentFile().exists()) {
-            targetFile.getParentFile().mkdirs();
-        }
-
+        final File targetFile = new File(filePath.trim());
         final String reqDiagramName = diagramName;
         final Map<String, Object>[] resultHolder = createMapHolder();
 
@@ -516,6 +599,10 @@ public class MCPSyncServer {
                     if (targetDiagram == null) {
                         resultHolder[0] = errorMap("No active or opened diagram found in Visual Paradigm.");
                         return;
+                    }
+
+                    if (targetFile.getParentFile() != null && !targetFile.getParentFile().exists()) {
+                        targetFile.getParentFile().mkdirs();
                     }
 
                     ExportDiagramAsImageOption option = new ExportDiagramAsImageOption(ExportDiagramAsImageOption.IMAGE_TYPE_PNG);
@@ -583,9 +670,7 @@ public class MCPSyncServer {
                 "Content-Type: " + contentType + "; charset=UTF-8\r\n" +
                 "Content-Length: " + bytes.length + "\r\n" +
                 "Connection: close\r\n" +
-                "Access-Control-Allow-Origin: *\r\n" +
-                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
-                "Access-Control-Allow-Headers: Content-Type\r\n" +
+                "X-Content-Type-Options: nosniff\r\n" +
                 "\r\n";
         out.write(header.getBytes(StandardCharsets.UTF_8));
         out.write(bytes);

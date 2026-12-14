@@ -604,8 +604,12 @@ public final class NativeDiagramRenderer {
     ) {
         int restoredShapes = 0;
         java.util.Set<IShapeUIModel> restoredSet = new java.util.HashSet<IShapeUIModel>();
+        List<IShapeUIModel> unRestoredTopShapes = new ArrayList<IShapeUIModel>();
         IDiagramElement[] elems = diagram.toDiagramElementArray();
         if (elems == null) return 0;
+
+        int maxRestoredRight = 60;
+        int minRestoredTop = Integer.MAX_VALUE;
 
         for (IDiagramElement el : elems) {
             if (!(el instanceof IShapeUIModel)) continue;
@@ -613,11 +617,37 @@ public final class NativeDiagramRenderer {
             int[] b = savedBounds.get(shapeLayoutKey(s));
             if (b == null) b = savedBounds.get(shapeNameKey(s));
             if (b != null) {
-                int w = Math.max(b[2], s.getWidth());
-                int h = Math.max(b[3], s.getHeight());
+                int w = (s instanceof IStructuredInterfaceUIModel) ? b[2] : Math.max(b[2], s.getWidth());
+                int h = (s instanceof IStructuredInterfaceUIModel) ? b[3] : Math.max(b[3], s.getHeight());
                 s.setBounds(b[0], b[1], w, h);
                 restoredSet.add(s);
                 restoredShapes++;
+                if (b[0] + w > maxRestoredRight) maxRestoredRight = b[0] + w;
+                if (b[1] < minRestoredTop) minRestoredTop = b[1];
+            } else if (s.getParent() == null) {
+                unRestoredTopShapes.add(s);
+            }
+        }
+
+        // Shift newly added shapes clear of restored bounds so they never overlap manually placed shapes
+        if (restoredShapes > 0 && !unRestoredTopShapes.isEmpty()) {
+            int nextX = maxRestoredRight + 80;
+            int nextY = (minRestoredTop < Integer.MAX_VALUE) ? minRestoredTop : 60;
+            for (IShapeUIModel ns : unRestoredTopShapes) {
+                boolean collides = false;
+                for (IShapeUIModel rs : restoredSet) {
+                    if (rs.getParent() != null) continue;
+                    int ox = Math.min(ns.getX() + ns.getWidth(), rs.getX() + rs.getWidth()) - Math.max(ns.getX(), rs.getX());
+                    int oy = Math.min(ns.getY() + ns.getHeight(), rs.getY() + rs.getHeight()) - Math.max(ns.getY(), rs.getY());
+                    if (ox > -12 && oy > -12) {
+                        collides = true;
+                        break;
+                    }
+                }
+                if (collides) {
+                    ns.setBounds(nextX, nextY, ns.getWidth(), ns.getHeight());
+                    nextY += ns.getHeight() + 50;
+                }
             }
         }
 
@@ -652,10 +682,31 @@ public final class NativeDiagramRenderer {
         try {
             IDiagramUIModel[] existing = project.toDiagramArray();
             if (existing == null) return;
+            List<IModelElement> candidateModels = new ArrayList<IModelElement>();
             for (IDiagramUIModel d : existing) {
                 if (d != null && dName.equalsIgnoreCase(d.getName())) {
+                    try {
+                        IDiagramElement[] elems = d.toDiagramElementArray();
+                        if (elems != null) {
+                            for (IDiagramElement el : elems) {
+                                IModelElement me = el.getMetaModelElement();
+                                if (me != null && !candidateModels.contains(me)) {
+                                    candidateModels.add(me);
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {}
                     d.delete();
                 }
+            }
+            // Clean up unreferenced orphan model elements left behind by deleted diagram views
+            for (IModelElement me : candidateModels) {
+                try {
+                    IDiagramElement[] views = me.getDiagramElements();
+                    if (views == null || views.length == 0) {
+                        me.delete();
+                    }
+                } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
     }
@@ -1332,23 +1383,30 @@ public final class NativeDiagramRenderer {
         for (Map<String, Object> s : states) {
             String id = SimpleJson.str(s, "id", SimpleJson.str(s, "name", ""));
             String parentId = SimpleJson.str(s, "parent_id", "");
-            if (!parentId.isEmpty() && modelById.containsKey(parentId) && modelById.containsKey(id)) {
+            if (!parentId.isEmpty() && !id.equals(parentId) && modelById.containsKey(parentId) && modelById.containsKey(id)) {
                 modelById.get(parentId).addChild(modelById.get(id));
                 hasComposite = true;
             }
         }
 
         // Pass 3: create shapes
+        List<Map<String, Object>> parentStates = new ArrayList<Map<String, Object>>();
+        List<Map<String, Object>> childStates = new ArrayList<Map<String, Object>>();
         for (Map<String, Object> s : states) {
             String id = SimpleJson.str(s, "id", SimpleJson.str(s, "name", ""));
             String stType = SimpleJson.str(s, "type", "State");
             boolean isLeafText = !"Initial".equalsIgnoreCase(stType) && !"Final".equalsIgnoreCase(stType);
             boolean isParent = false;
             for (Map<String, Object> other : states) {
-                if (id.equals(SimpleJson.str(other, "parent_id", ""))) {
+                if (id.equals(SimpleJson.str(other, "parent_id", "")) && !id.equals(SimpleJson.str(other, "id", SimpleJson.str(other, "name", "")))) {
                     isParent = true;
                     break;
                 }
+            }
+            if (isParent) {
+                parentStates.add(s);
+            } else {
+                childStates.add(s);
             }
             IShapeUIModel shape = (IShapeUIModel) dm.createDiagramElement(diagram, modelById.get(id));
             applyHintBounds(shape, s, 80, 140, isParent ? 360 : (isLeafText ? 160 : 24), isParent ? 260 : (isLeafText ? 65 : 24));
@@ -1363,11 +1421,11 @@ public final class NativeDiagramRenderer {
             for (Map<String, Object> s : states) {
                 String id = SimpleJson.str(s, "id", SimpleJson.str(s, "name", ""));
                 String parentId = SimpleJson.str(s, "parent_id", "");
-                if (!parentId.isEmpty() && shapeById.containsKey(parentId) && shapeById.containsKey(id)) {
+                if (!parentId.isEmpty() && !id.equals(parentId) && shapeById.containsKey(parentId) && shapeById.containsKey(id)) {
                     shapeById.get(parentId).addChild(shapeById.get(id));
                 }
             }
-            refitContainers(states, states, shapeById, "parent_id", 40, 35, 30);
+            refitContainers(parentStates, childStates, shapeById, "parent_id", 40, 35, 30);
         }
 
         for (Map<String, Object> tr : transitions) {

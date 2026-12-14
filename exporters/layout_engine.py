@@ -186,9 +186,14 @@ class HierarchicalClassLayout:
         self.max_row_width = max_row_width
 
     def _layout_package_subtree(
-        self, pkg_id: str, state: ProjectState
+        self, pkg_id: str, state: ProjectState, visited: Optional[set[str]] = None
     ) -> tuple[dict[str, NodePlacement], int, int]:
         """Recursively computes local placements (relative to 0,0) and bounding dimensions (w, h) for a package."""
+        if visited is None:
+            visited = set()
+        if pkg_id in visited:
+            return {}, 190, 110
+        visited = visited | {pkg_id}
         pkg = state.packages[pkg_id]
         local_placements: dict[str, NodePlacement] = {}
 
@@ -265,7 +270,9 @@ class HierarchicalClassLayout:
             sub_col_idx = 0
 
             for cpkg in child_pkgs:
-                c_placements, cw, ch = self._layout_package_subtree(cpkg.id, state)
+                if cpkg.id in visited:
+                    continue
+                c_placements, cw, ch = self._layout_package_subtree(cpkg.id, state, visited)
                 if sub_col_idx >= sub_cols and sub_col_idx > 0:
                     sub_col_x = BoundingBoxCalculator.PADDING_X
                     sub_row_y += sub_row_max_h + 26
@@ -1018,8 +1025,14 @@ class DeploymentTopologyLayout:
         node: DeployNode,
         state: "ProjectState",
         child_nodes_map: dict[str, list[DeployNode]],
+        visited: Optional[set[str]] = None,
     ) -> tuple[dict[str, NodePlacement], int, int]:
         """Recursively lay out a deployment node with its nested child nodes and artifacts (relative to 0,0)."""
+        if visited is None:
+            visited = set()
+        if node.id in visited:
+            return {}, 240, 120
+        visited = visited | {node.id}
         local: dict[str, NodePlacement] = {}
         pad_x = 24
         header_h = 52
@@ -1052,7 +1065,9 @@ class DeploymentTopologyLayout:
 
         # 2. Nested child nodes (e.g. ExecutionEnvironment inside physical Node)
         for child in child_nodes:
-            c_local, cw, ch = self._layout_node_subtree(child, state, child_nodes_map)
+            if child.id in visited:
+                continue
+            c_local, cw, ch = self._layout_node_subtree(child, state, child_nodes_map, visited)
             inner_w = max(inner_w, cw + 2 * pad_x)
             for cid, cp in c_local.items():
                 cp.x += pad_x
@@ -1157,9 +1172,15 @@ class ComponentArchitectureLayout:
         self,
         comp: ComponentNode,
         children_map: dict[str, list[ComponentNode]],
+        visited: Optional[set[str]] = None,
     ) -> tuple[dict[str, NodePlacement], int, int]:
+        if visited is None:
+            visited = set()
+        if comp.id in visited:
+            return {}, 140, 54
+        visited = visited | {comp.id}
         local: dict[str, NodePlacement] = {}
-        kids = children_map.get(comp.id, [])
+        kids = [k for k in children_map.get(comp.id, []) if k.id not in visited]
         if not kids:
             if comp.component_type == "Interface":
                 # Native UML Ball / Socket lollipop interface (24x24 circle/semicircle)
@@ -1194,7 +1215,7 @@ class ComponentArchitectureLayout:
             left_w = 0
             left_entries: list[tuple[ComponentNode, dict[str, NodePlacement], int, int]] = []
             for kid in leaf_kids:
-                k_local, kw, kh = self._layout_subtree(kid, children_map)
+                k_local, kw, kh = self._layout_subtree(kid, children_map, visited)
                 left_entries.append((kid, k_local, kw, kh))
                 left_w = max(left_w, kw)
 
@@ -1212,7 +1233,7 @@ class ComponentArchitectureLayout:
             right_y = header_h
             right_w = 0
             for kid in container_kids:
-                k_local, kw, kh = self._layout_subtree(kid, children_map)
+                k_local, kw, kh = self._layout_subtree(kid, children_map, visited)
                 right_w = max(right_w, kw)
                 for nid, kp in k_local.items():
                     kp.x += right_x
@@ -1228,7 +1249,7 @@ class ComponentArchitectureLayout:
             entries: list[tuple[ComponentNode, dict[str, NodePlacement], int, int]] = []
             max_kid_w = 0
             for kid in kids:
-                k_local, kw, kh = self._layout_subtree(kid, children_map)
+                k_local, kw, kh = self._layout_subtree(kid, children_map, visited)
                 entries.append((kid, k_local, kw, kh))
                 max_kid_w = max(max_kid_w, kw)
 

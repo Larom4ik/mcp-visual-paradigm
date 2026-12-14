@@ -265,6 +265,7 @@ class ProjectState:
                 self.deployment_nodes,
                 self.deployment_artifacts,
                 self.components,
+                self.seq_lifelines,
                 self.notes,
             )
             # 1. Exact match
@@ -298,6 +299,16 @@ class ProjectState:
                     return pkg
             return None
 
+    def _is_package_ancestor(self, candidate_id: str, node_id: str) -> bool:
+        curr = node_id
+        seen: set[str] = set()
+        while curr and curr in self.packages and curr not in seen:
+            if curr == candidate_id:
+                return True
+            seen.add(curr)
+            curr = self.packages[curr].parent_package_id or ""
+        return False
+
     def create_package(self, name: str, parent_package: Optional[str] = None) -> PackageNode:
         """Create a package or return existing one, optionally nesting under a parent package."""
         with self._lock:
@@ -313,6 +324,12 @@ class ProjectState:
                 if parent is None:
                     parent = PackageNode(name=parent_package)
                     self.packages[parent.id] = parent
+                if parent.id == pkg.id or self._is_package_ancestor(pkg.id, parent.id):
+                    raise ValueError(f"Package cycle detected: '{pkg.name}' cannot be placed inside '{parent.name}'.")
+                if pkg.parent_package_id and pkg.parent_package_id in self.packages and pkg.parent_package_id != parent.id:
+                    old_parent = self.packages[pkg.parent_package_id]
+                    if pkg.id in old_parent.child_package_ids:
+                        old_parent.child_package_ids.remove(pkg.id)
                 if pkg.id not in parent.child_package_ids:
                     parent.child_package_ids.append(pkg.id)
                 pkg.parent_package_id = parent.id
@@ -504,20 +521,30 @@ class ProjectState:
             r for r in self.relations
             if r.type in ("Association", "Generalization", "Composition", "Aggregation", "Dependency", "Usage", "Realization")
             and r.source_id in self.classes
+            and r.target_id in self.classes
         ]
         return _RelationList(items, self)
 
     @property
     def er_relations(self) -> list[RelationModel]:
-        items = [r for r in self.relations if r.type in ("1:1", "1:N", "N:1", "M:1", "M:N", "N:M")]
+        items = [
+            r for r in self.relations
+            if r.type in ("1:1", "1:N", "N:1", "M:1", "M:N", "N:M")
+            and r.source_id in self.entities
+            and r.target_id in self.entities
+        ]
         return _RelationList(items, self)
 
     @property
     def uc_relations(self) -> list[RelationModel]:
+        uc_nodes = set(self.actors.keys()) | set(self.use_cases.keys())
         items = [
             r for r in self.relations
-            if r.type in ("Include", "Extend")
-            or (r.type in ("Association", "Generalization") and (r.source_id in self.actors or r.source_id in self.use_cases))
+            if r.type != "Anchor"
+            and (
+                r.type in ("Include", "Extend")
+                or (r.type in ("Association", "Generalization") and r.source_id in uc_nodes and r.target_id in uc_nodes)
+            )
         ]
         return _RelationList(items, self)
 
@@ -525,7 +552,8 @@ class ProjectState:
     def transitions(self) -> list[RelationModel]:
         items = [
             r for r in self.relations
-            if r.type == "Transition" or (r.source_id in self.states and r.target_id in self.states)
+            if r.type != "Anchor"
+            and (r.type == "Transition" or (r.source_id in self.states and r.target_id in self.states))
         ]
         return _RelationList(items, self)
 
@@ -533,18 +561,24 @@ class ProjectState:
     def activity_flows(self) -> list[RelationModel]:
         items = [
             r for r in self.relations
-            if r.type in ("ControlFlow", "ObjectFlow")
-            or (r.source_id in self.activity_nodes and r.target_id in self.activity_nodes)
+            if r.type != "Anchor"
+            and (
+                r.type in ("ControlFlow", "ObjectFlow")
+                or (r.source_id in self.activity_nodes and r.target_id in self.activity_nodes)
+            )
         ]
         return _RelationList(items, self)
 
     @property
     def deployment_relations(self) -> list[RelationModel]:
+        dep_ids = set(self.deployment_nodes.keys()) | set(self.deployment_artifacts.keys())
         items = [
             r for r in self.relations
-            if r.type in ("CommunicationPath", "Deployment", "Manifestation")
-            or (r.source_id in self.deployment_nodes or r.target_id in self.deployment_nodes
-                or r.source_id in self.deployment_artifacts or r.target_id in self.deployment_artifacts)
+            if r.type != "Anchor"
+            and (
+                r.type in ("CommunicationPath", "Deployment", "Manifestation")
+                or (r.source_id in dep_ids and r.target_id in dep_ids)
+            )
         ]
         return _RelationList(items, self)
 
@@ -552,9 +586,87 @@ class ProjectState:
     def component_relations(self) -> list[RelationModel]:
         items = [
             r for r in self.relations
-            if r.source_id in self.components and r.target_id in self.components
+            if r.type != "Anchor"
+            and r.source_id in self.components
+            and r.target_id in self.components
         ]
         return _RelationList(items, self)
+
+    def remove_element(self, ref: str) -> tuple[Optional[BaseNode], set[str]]:
+        """Remove any node by name or ID and clean up all dangling container/relation references."""
+        with self._lock:
+            node = self.find_node_by_name(ref) or self.find_node_by_id(ref)
+            if node is None:
+                return None, set()
+            nid = node.id
+            touched: set[str] = set()
+            for coll, d_tag in (
+                (self.classes, "ClassDiagram"),
+                (self.packages, "ClassDiagram"),
+                (self.entities, "ERDiagram"),
+                (self.actors, "UseCaseDiagram"),
+                (self.use_cases, "UseCaseDiagram"),
+                (self.states, "StateDiagram"),
+                (self.activity_nodes, "ActivityDiagram"),
+                (self.activity_partitions, "ActivityDiagram"),
+                (self.deployment_nodes, "DeploymentDiagram"),
+                (self.deployment_artifacts, "DeploymentDiagram"),
+                (self.components, "ComponentDiagram"),
+                (self.seq_lifelines, "SequenceDiagram"),
+                (self.seq_fragments, "SequenceDiagram"),
+                (self.notes, "ClassDiagram"),
+            ):
+                if nid in coll:
+                    del coll[nid]
+                    touched.add(d_tag)
+
+            if self.system_boundary:
+                if self.system_boundary.id == nid:
+                    self.system_boundary = None
+                    touched.add("UseCaseDiagram")
+                elif nid in self.system_boundary.use_case_ids:
+                    self.system_boundary.use_case_ids = [u for u in self.system_boundary.use_case_ids if u != nid]
+
+            for pkg in self.packages.values():
+                if nid in pkg.class_ids:
+                    pkg.class_ids = [c for c in pkg.class_ids if c != nid]
+                if nid in pkg.child_package_ids:
+                    pkg.child_package_ids = [p for p in pkg.child_package_ids if p != nid]
+                if pkg.parent_package_id == nid:
+                    pkg.parent_package_id = None
+            for cls in self.classes.values():
+                if cls.package_id == nid:
+                    cls.package_id = None
+            for part in self.activity_partitions.values():
+                if nid in part.activity_node_ids:
+                    part.activity_node_ids = [a for a in part.activity_node_ids if a != nid]
+            for act in self.activity_nodes.values():
+                if act.partition_id == nid:
+                    act.partition_id = None
+            for dn in self.deployment_nodes.values():
+                if dn.parent_node_id == nid:
+                    dn.parent_node_id = None
+                if nid in dn.deployed_artifact_ids:
+                    dn.deployed_artifact_ids = [a for a in dn.deployed_artifact_ids if a != nid]
+            for art in self.deployment_artifacts.values():
+                if art.deployed_on_node_id == nid:
+                    art.deployed_on_node_id = None
+            for comp in self.components.values():
+                if comp.parent_component_id == nid:
+                    comp.parent_component_id = None
+            for st in self.states.values():
+                if st.parent_state_id == nid:
+                    st.parent_state_id = None
+            for note in self.notes.values():
+                if note.target_id == nid:
+                    note.target_id = None
+
+            self.seq_messages = [
+                m for m in self.seq_messages
+                if m.source_id != nid and m.target_id != nid and m.fragment_id != nid
+            ]
+            self.relations = [r for r in self.relations if r.source_id != nid and r.target_id != nid]
+            return node, touched
 
     # ---------------------------------------------------------
     # Rules Engine & Graph Validation Helpers
@@ -577,7 +689,7 @@ class ProjectState:
                     continue
                 visited.add(curr)
 
-                for rel in self.class_relations:
+                for rel in self.relations:
                     if rel.type == "Generalization" and rel.source_id == curr:
                         queue.append(rel.target_id)
 

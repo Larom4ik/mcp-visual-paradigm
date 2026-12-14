@@ -48,6 +48,25 @@ def parse_class_attribute(item: Any) -> dict[str, Any]:
     }
 
 
+def _split_top_level(text: str, sep: str = ",") -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch in "([<":
+            depth += 1
+        elif ch in ")]>":
+            depth = max(0, depth - 1)
+        elif ch == sep and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    if buf:
+        parts.append("".join(buf).strip())
+    return [p for p in parts if p]
+
+
 def parse_class_method(item: Any) -> dict[str, Any]:
     """Parse either a dict or shorthand like '+ addItem(item: OrderItem, qty: int): void'."""
     if isinstance(item, dict):
@@ -69,10 +88,7 @@ def parse_class_method(item: Any) -> dict[str, Any]:
 
     params: list[dict[str, str]] = []
     if params_str:
-        for chunk in params_str.split(","):
-            chunk = chunk.strip()
-            if not chunk:
-                continue
+        for chunk in _split_top_level(params_str, ","):
             if ":" in chunk:
                 p_name, p_type = chunk.split(":", 1)
                 params.append({"name": p_name.strip(), "type": p_type.strip() or "string", "direction": "in"})
@@ -106,12 +122,6 @@ def parse_class_relation(item: Any) -> dict[str, Any]:
         force_usage = True
         raw = re.sub(r"(?:<<|«)\s*use\s*(?:>>|»)", "", raw, flags=re.IGNORECASE).strip()
 
-    label = ""
-    if ":" in raw and not re.search(r"\d:\d", raw):
-        raw, label = raw.rsplit(":", 1)
-        raw = raw.strip()
-        label = label.strip()
-
     for op_re, rel_type in _CLASS_REL_PATTERNS:
         m = re.match(
             rf"^(.+?)\s+(?:(?:\"([^\"]+)\"\s+)?){op_re}\s+(?:(?:\"([^\"]+)\"\s+)?)(.+)$",
@@ -121,7 +131,14 @@ def parse_class_relation(item: Any) -> dict[str, Any]:
             src = m.group(1).strip()
             s_mult = (m.group(2) or "").strip()
             t_mult = (m.group(3) or "").strip()
-            tgt = m.group(4).strip()
+            tgt_raw = m.group(4).strip()
+
+            label = ""
+            if ":" in tgt_raw:
+                tgt_raw, label = tgt_raw.split(":", 1)
+                tgt_raw = tgt_raw.strip()
+                label = label.strip()
+            tgt = tgt_raw
 
             # Optional trailing multiplicity syntax: e.g. Order *-- 1..* OrderItem
             if not t_mult:
@@ -435,15 +452,17 @@ def parse_comm_path(item: Any) -> dict[str, Any]:
     if isinstance(item, dict):
         return item
     raw = str(item).strip()
-    proto = ""
-    if ":" in raw:
-        raw, proto = raw.rsplit(":", 1)
-        raw = raw.strip()
-        proto = proto.strip()
     m = re.match(r"^(.+?)\s*(?:<-->|<->|-->|--|->)\s*(.+)$", raw)
-    if m:
-        return {"source": m.group(1).strip(), "target": m.group(2).strip(), "protocol": proto}
-    return {}
+    if not m:
+        return {}
+    src = m.group(1).strip()
+    tgt_raw = m.group(2).strip()
+    proto = ""
+    if ":" in tgt_raw:
+        tgt_raw, proto = tgt_raw.split(":", 1)
+        tgt_raw = tgt_raw.strip()
+        proto = proto.strip()
+    return {"source": src, "target": tgt_raw, "protocol": proto}
 
 
 # ---------------------------------------------------------
@@ -500,12 +519,6 @@ def parse_component_relation(item: Any) -> dict[str, Any]:
     if not raw:
         return {}
 
-    label = ""
-    if ":" in raw:
-        raw, label = raw.rsplit(":", 1)
-        raw = raw.strip()
-        label = label.strip()
-
     force_usage = False
     if re.search(r"(?:<<|«)\s*use\s*(?:>>|»)", raw, flags=re.IGNORECASE):
         force_usage = True
@@ -514,7 +527,14 @@ def parse_component_relation(item: Any) -> dict[str, Any]:
     for op_re, rtype in ((r"\.\.\|>", "Realization"), (r"\.\.>", "Usage" if force_usage else "Dependency"), (r"-->|--", "Association")):
         m = re.match(rf"^(.+?)\s*{op_re}\s*(.+)$", raw)
         if m:
-            return {"source": m.group(1).strip(), "target": m.group(2).strip(), "type": rtype, "name": label}
+            src = m.group(1).strip()
+            tgt_raw = m.group(2).strip()
+            label = ""
+            if ":" in tgt_raw:
+                tgt_raw, label = tgt_raw.split(":", 1)
+                tgt_raw = tgt_raw.strip()
+                label = label.strip()
+            return {"source": src, "target": tgt_raw, "type": rtype, "name": label}
     return {}
 
 
@@ -543,17 +563,19 @@ def parse_sequence_message(item: Any) -> dict[str, Any]:
     raw = str(item).strip()
     if not raw:
         return {}
-    label = ""
-    if ":" in raw:
-        raw, label = raw.rsplit(":", 1)
-        raw = raw.strip()
-        label = label.strip()
     if "-->" in raw:
-        src, tgt = raw.split("-->", 1)
+        src, tgt_raw = raw.split("-->", 1)
         kind = "Return"
     elif "->" in raw:
-        src, tgt = raw.split("->", 1)
-        kind = "Self" if src.strip().lower() == tgt.strip().lower() else "Call"
+        src, tgt_raw = raw.split("->", 1)
+        kind = "Call"
     else:
         return {}
-    return {"source": src.strip(), "target": tgt.strip(), "name": label, "kind": kind}
+    label = ""
+    if ":" in tgt_raw:
+        tgt_raw, label = tgt_raw.split(":", 1)
+    src_clean = src.strip()
+    tgt_clean = tgt_raw.strip()
+    if kind == "Call" and src_clean.lower() == tgt_clean.lower():
+        kind = "Self"
+    return {"source": src_clean, "target": tgt_clean, "name": label.strip(), "kind": kind}

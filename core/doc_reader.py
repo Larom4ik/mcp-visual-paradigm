@@ -19,6 +19,21 @@ from typing import Optional
 class RequirementsDocReader:
     """Universal document reader for technical specifications (ТЗ)."""
 
+    MAX_FILE_BYTES = 15 * 1024 * 1024  # 15 MB safety limit against zip bombs / huge binaries
+
+    @staticmethod
+    def _heading_level(style_val: str) -> int:
+        s = (style_val or "").strip().lower()
+        if not s:
+            return 0
+        if s in ("1", "heading1", "heading 1", "title", "заголовок1", "заголовок 1"):
+            return 1
+        if s in ("2", "heading2", "heading 2", "subtitle", "заголовок2", "заголовок 2"):
+            return 2
+        if s in ("3", "heading3", "heading 3", "заголовок3", "заголовок 3"):
+            return 3
+        return 0
+
     @staticmethod
     def read_document(filepath: str, max_chars: int = 100_000) -> str:
         """Read and format requirements document content.
@@ -33,6 +48,13 @@ class RequirementsDocReader:
         clean_path = os.path.abspath(filepath.strip())
         if not os.path.exists(clean_path):
             raise FileNotFoundError(f"Requirements file not found at: {clean_path}")
+        if not os.path.isfile(clean_path):
+            raise ValueError(f"Path is not a regular file: {clean_path}")
+        fsize = os.path.getsize(clean_path)
+        if fsize > RequirementsDocReader.MAX_FILE_BYTES:
+            raise ValueError(
+                f"File exceeds maximum allowed size ({RequirementsDocReader.MAX_FILE_BYTES // (1024 * 1024)} MB): {clean_path}"
+            )
 
         ext = os.path.splitext(clean_path)[1].lower()
 
@@ -77,6 +99,8 @@ class RequirementsDocReader:
                         lines.append(text)
 
             for table in doc.tables:
+                if not table.rows:
+                    continue
                 lines.append("\n")
                 headers = [cell.text.strip() for cell in table.rows[0].cells]
                 lines.append("| " + " | ".join(headers) + " |")
@@ -98,8 +122,11 @@ class RequirementsDocReader:
         # .docx is a zip archive containing word/document.xml
         try:
             with zipfile.ZipFile(filepath, "r") as z:
-                xml_content = z.read("word/document.xml")
-            
+                info = z.getinfo("word/document.xml")
+                if info.file_size > RequirementsDocReader.MAX_FILE_BYTES:
+                    raise ValueError("Uncompressed word/document.xml exceeds 15 MB safety limit.")
+                xml_content = z.read(info)
+
             tree = ET.fromstring(xml_content)
             # Word namespaces
             ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
@@ -118,14 +145,14 @@ class RequirementsDocReader:
                     texts = [t.text for t in child.findall(".//w:t", ns) if t.text]
                     p_text = "".join(texts).strip()
                     if p_text:
-                        # Check heading style
                         p_style = child.find(".//w:pStyle", ns)
                         val = p_style.attrib.get(f"{{{ns['w']}}}val", "") if p_style is not None else ""
-                        if "1" in val:
+                        lvl = RequirementsDocReader._heading_level(val)
+                        if lvl == 1:
                             lines.append(f"\n# {p_text}\n")
-                        elif "2" in val:
+                        elif lvl == 2:
                             lines.append(f"\n## {p_text}\n")
-                        elif "3" in val:
+                        elif lvl == 3:
                             lines.append(f"\n### {p_text}\n")
                         else:
                             lines.append(p_text)
