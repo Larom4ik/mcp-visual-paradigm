@@ -97,6 +97,8 @@ from exporters.native_payload import (
     import_xmi_in_vp,
     inspect_vp_project,
     layout_in_visual_paradigm,
+    patch_vp_live,
+    query_vp_catalog,
     render_in_visual_paradigm,
 )
 from exporters.xmi_builder import XMIBuilder
@@ -194,7 +196,7 @@ def _norm_state_type(st_type: str) -> StateType:
     return allowed[key]
 
 
-def _norm_diagram_type(dtype: str) -> str:
+def _norm_diagram_type(dtype: str, vp_diagram_type: str = "") -> str:
     norm = (dtype or "").strip().lower().replace("-", "_").replace(" ", "_")
     mapping = {
         "class": "ClassDiagram", "class_diagram": "ClassDiagram", "classdiagram": "ClassDiagram",
@@ -207,11 +209,58 @@ def _norm_diagram_type(dtype: str) -> str:
         "sequence": "SequenceDiagram", "sequence_diagram": "SequenceDiagram", "sequencediagram": "SequenceDiagram", "interaction": "SequenceDiagram",
         "batch": "Batch", "all": "Batch",
     }
-    if norm not in mapping:
-        raise ValueError(
-            f"Unknown diagram_type '{dtype}'. Use one of: class, erd, use_case, state, activity, deployment, component, sequence, batch."
-        )
-    return mapping[norm]
+    if norm in mapping:
+        return mapping[norm]
+    if norm == "raw" and vp_diagram_type and vp_diagram_type.strip():
+        return vp_diagram_type.strip()
+    raw = (dtype or "").strip()
+    if raw and raw[0].isupper() and any(raw.endswith(sfx) for sfx in ("Diagram", "Chart", "Canvas", "Map", "Analysis", "Matrix", "Model")):
+        return raw
+    raise ValueError(
+        f"Unknown diagram_type '{dtype}'. Use one of: class, erd, use_case, state, activity, deployment, component, sequence, batch, "
+        "or 'raw' with spec['vp_diagram_type'] (see vp_catalog(scope='diagrams'))."
+    )
+
+
+def _apply_node_meta(node: Any, raw: Any) -> None:
+    if node is None or not isinstance(raw, dict):
+        return
+    if isinstance(raw.get("style"), dict):
+        node.style.update(raw["style"])
+    sts = raw.get("stereotypes")
+    if sts is None and raw.get("stereotype"):
+        sts = [raw["stereotype"]]
+    if isinstance(sts, str):
+        sts = [s.strip() for s in sts.split(",") if s.strip()]
+    if isinstance(sts, list):
+        for s in sts:
+            sv = str(s).strip()
+            if sv and sv not in node.stereotypes:
+                node.stereotypes.append(sv)
+    if isinstance(raw.get("tagged_values"), dict):
+        node.tagged_values.update(raw["tagged_values"])
+    if isinstance(raw.get("vp_properties"), dict):
+        node.vp_properties.update(raw["vp_properties"])
+
+
+def _populate_universal_extras(canonical: str, spec: dict[str, Any]) -> None:
+    if not isinstance(spec, dict):
+        return
+    diag_style = spec.get("diagram_style") or spec.get("style")
+    if isinstance(diag_style, dict) and diag_style:
+        state.diagram_styles.setdefault(canonical, {}).update(diag_style)
+    elem_styles = spec.get("element_styles")
+    if isinstance(elem_styles, dict) and elem_styles:
+        bucket = state.element_styles.setdefault(canonical, {})
+        for k, v in elem_styles.items():
+            if isinstance(v, dict):
+                bucket[str(k)] = dict(v)
+    raw_elems = spec.get("raw_elements")
+    if isinstance(raw_elems, list) and raw_elems:
+        state.raw_elements.setdefault(canonical, []).extend(e for e in raw_elems if isinstance(e, dict))
+    raw_conns = spec.get("raw_connectors")
+    if isinstance(raw_conns, list) and raw_conns:
+        state.raw_connectors.setdefault(canonical, []).extend(c for c in raw_conns if isinstance(c, dict))
 
 
 # ---------------------------------------------------------
@@ -226,6 +275,7 @@ def _populate_classes(spec: dict[str, Any], warnings: list[str]) -> None:
             pkg = state.create_package(p["name"].strip(), p.get("parent"))
             if p.get("description"):
                 pkg.description = p["description"]
+            _apply_node_meta(pkg, p)
 
     for c_raw in spec.get("classes", []):
         c = parse_named_item(c_raw)
@@ -252,6 +302,7 @@ def _populate_classes(spec: dict[str, Any], warnings: list[str]) -> None:
             cls.element_type = elem_type
             if c.get("description"):
                 cls.description = c["description"]
+        _apply_node_meta(cls, c_raw if isinstance(c_raw, dict) else c)
 
         if c.get("package"):
             state.move_class_to_package(cls.name, str(c["package"]).strip())
@@ -342,6 +393,7 @@ def _populate_erd(spec: dict[str, Any], warnings: list[str]) -> None:
             state.add_node(ent)
         elif e.get("description"):
             ent.description = e["description"]
+        _apply_node_meta(ent, e_raw if isinstance(e_raw, dict) else e)
 
         for col_raw in e.get("columns", []):
             c = parse_er_column(col_raw)
@@ -409,13 +461,21 @@ def _populate_erd(spec: dict[str, Any], warnings: list[str]) -> None:
 def _populate_use_cases(spec: dict[str, Any], warnings: list[str]) -> None:
     for a_raw in spec.get("actors", []):
         a = parse_named_item(a_raw)
-        if a.get("name") and not state.find_actor(a["name"]):
-            state.add_node(ActorNode(name=a["name"], description=a.get("description", "")))
+        if a.get("name"):
+            act = state.find_actor(a["name"])
+            if act is None:
+                act = ActorNode(name=a["name"], description=a.get("description", ""))
+                state.add_node(act)
+            _apply_node_meta(act, a_raw if isinstance(a_raw, dict) else a)
 
     for uc_raw in spec.get("use_cases", []):
         uc = parse_named_item(uc_raw)
-        if uc.get("name") and not state.find_use_case(uc["name"]):
-            state.add_node(UseCaseNode(name=uc["name"], description=uc.get("description", "")))
+        if uc.get("name"):
+            uc_node = state.find_use_case(uc["name"])
+            if uc_node is None:
+                uc_node = UseCaseNode(name=uc["name"], description=uc.get("description", ""))
+                state.add_node(uc_node)
+            _apply_node_meta(uc_node, uc_raw if isinstance(uc_raw, dict) else uc)
 
     sb = spec.get("system_boundary")
     if isinstance(sb, str) and sb.strip():
@@ -796,7 +856,7 @@ def _state_has_elements() -> bool:
     return bool(
         state.classes or state.packages or state.entities or state.actors or state.use_cases
         or state.states or state.activity_nodes or state.deployment_nodes or state.components
-        or state.seq_lifelines
+        or state.seq_lifelines or state.raw_elements or state.raw_connectors
     )
 
 
@@ -828,10 +888,13 @@ def _sync_or_export(
         if res and res.get("success"):
             rendered_parts = []
             audit_parts = []
+            vp_warnings: list[str] = []
             last_diag_name = ""
             for d in res.get("diagrams", []):
                 last_diag_name = d.get("name", last_diag_name)
                 rendered_parts.append(f"{d['name']} ({d['elements']} elems)")
+                for w in d.get("warnings") or []:
+                    vp_warnings.append(str(w))
                 aud = d.get("audit")
                 if isinstance(aud, dict):
                     ov = aud.get("overlaps", 0)
@@ -849,6 +912,8 @@ def _sync_or_export(
             messages.append(f"Live Sync (Native OpenAPI + Auto-Layout): {', '.join(rendered_parts)}")
             if audit_parts:
                 messages.append("Geometry Audit: " + " | ".join(audit_parts))
+            if vp_warnings:
+                messages.append("VP Engine Notes: " + "; ".join(vp_warnings[:8]))
             return "\n".join(messages), bridge, last_diag_name
         err = res.get("error", "unknown error") if res else "connection failed"
         messages.append(f"Live Sync warning ({err}); falling back to XMI.")
@@ -908,6 +973,54 @@ Pass these shorthands directly inside `build_diagram(diagram_type, spec)`:
   messages: ["User -> LoginPage : submit()", "AuthController --> LoginPage : JWT"]
   fragments: [{operator: "alt", operands: [{guard: "[ok]", messages: [...]}]}]
 - **notes** (any diagram): ["Comment"] or [{text: "...", attached_to: "AuthController"}]
+- **styling & universal VP objects** (any diagram): read `vp://styling-guide` or call `vp_catalog(...)`.
+"""
+
+STYLING_GUIDE_TEXT = """# MCP Visual Paradigm — 1-to-1 Styling, Metadata & Universal VP Objects
+
+Any element dict in `build_diagram`, or `diagram_style` / `element_styles` at diagram level, or `patch_diagram` live ops supports native Visual Paradigm formatting:
+
+## Element `style` object
+```json
+{
+  "fill": "#E8F4FD",
+  "fill_gradient": {"color1": "#FFFFFF", "color2": "#D6ECFA", "style": "vertical", "transparency": 0},
+  "line": {"color": "#2B6CB0", "weight": 2.0, "dash": "solid|dashed|dotted|dashdot|Style1..Style22", "cap": "round"},
+  "font": {"name": "Segoe UI", "size": 11, "bold": true, "italic": false, "color": "#1A202C"},
+  "caption_side": "north|south|east|west|center|none",
+  "presentation": "standard|stereotype_icon|image|primitive|follow_diagram",
+  "primitive_shape": "rectangle|rounded_rectangle|oval",
+  "z_order": "front|back",
+  "connector_style": "rectilinear|oblique|curve|round_rectilinear",
+  "compartments": {"show_attributes": true, "show_operations": true, "show_columns_mode": "all|pk_only|pk_fk_only|none", "interface_ball": false},
+  "ui_properties": {}
+}
+```
+
+## Diagram `diagram_style`
+`{"background": "#FAFAFA", "grid_visible": false, "show_stereotypes": true, "show_tagged_values": true, "show_constraints": true}`
+
+## Universal Metadata (any element)
+- `stereotypes`: `["entity", "aggregateRoot"]`
+- `tagged_values`: `{"owner": "billing", "sla": "99.95%"}`
+- `vp_properties`: any native setter from `vp_catalog(scope="inspect_type", query="<Type>")`
+
+## Raw VP Elements & Connectors (all 1,318 openapi.jar types & 89 diagram types)
+Pass `raw_elements` / `raw_connectors` inside any `build_diagram` spec (or `diagram_type="raw"` with `spec["vp_diagram_type"]`):
+```json
+{
+  "vp_diagram_type": "ObjectDiagram",
+  "raw_elements": [
+    {"id": "o1", "vp_model_type": "InstanceSpecification", "name": "order1 : Order", "x": 100, "y": 100, "style": {"fill": "#FEFCE8"}}
+  ],
+  "raw_connectors": [
+    {"vp_model_type": "Link", "source_id": "o1", "target_id": "o2", "name": "items"}
+  ]
+}
+```
+
+## Instant In-Place Live Patch (`patch_diagram` without full redraw)
+`set_style`, `set_diagram_style`, `set_property`, `add_stereotype`, `remove_stereotype`, `set_tagged_value`, `add_element`, `add_connector`, `delete_element`.
 """
 
 
@@ -935,8 +1048,8 @@ def read_requirements(
 
 def build_diagram(
     diagram_type: Annotated[
-        Literal["class", "erd", "use_case", "state", "activity", "deployment", "component", "sequence", "batch"],
-        Field(description="Target diagram type, or 'batch' to populate multiple diagram types from one spec dict."),
+        str,
+        Field(description="Target diagram type: 'class', 'erd', 'use_case', 'state', 'activity', 'deployment', 'component', 'sequence', 'batch', 'raw' (with spec['vp_diagram_type']), or any VP diagram type name from vp_catalog(scope='diagrams')."),
     ],
     spec: Annotated[
         dict[str, Any],
@@ -978,7 +1091,7 @@ def build_diagram(
 
     snap_taken = False
     try:
-        canonical = _norm_diagram_type(diagram_type)
+        canonical = _norm_diagram_type(diagram_type, str(spec.get("vp_diagram_type", "")))
         state.snapshot(f"build {canonical}")
         snap_taken = True
 
@@ -1022,6 +1135,7 @@ def build_diagram(
             _populate_deployment(spec, warnings)
             _populate_components(spec, warnings)
             _populate_sequence(spec, warnings)
+        _populate_universal_extras(canonical, spec)
         _populate_notes(spec)
 
         lint_report = ArchitectureLinter(state).lint(auto_fix=True)
@@ -1057,11 +1171,11 @@ def build_diagram(
 def patch_diagram(
     ops: Annotated[
         list[dict[str, Any]],
-        Field(description="Ordered list of edit operations; each dict requires 'op' in {'add_attribute','add_method','add_column','add_relation','add_note','set_doc','remove','clear','undo'} plus target fields."),
+        Field(description="Ordered list of edit operations; each dict requires 'op' in {'add_attribute','add_method','add_column','add_relation','add_note','set_doc','remove','clear','undo','set_style','set_diagram_style','set_property','add_stereotype','remove_stereotype','set_tagged_value','add_element','add_connector','delete_element'} plus target fields."),
     ],
     sync: Annotated[
         bool,
-        Field(description="When true (default), re-renders touched diagrams in Visual Paradigm immediately after applying edits."),
+        Field(description="When true (default), applies live edits or re-renders touched diagrams in Visual Paradigm immediately."),
     ] = True,
     layout: Annotated[
         Literal["auto", "hierarchical", "orthogonal", "tree", "organic", "route_only"],
@@ -1075,13 +1189,22 @@ def patch_diagram(
         bool,
         Field(description="When true (default), preserves existing manual shape positions and connector waypoints in Visual Paradigm."),
     ] = True,
+    diagram_name: Annotated[
+        str,
+        Field(description="Optional open Visual Paradigm diagram title targeted by live in-place ops (set_style, set_property, add_element, etc.); empty targets the active diagram."),
+    ] = "",
 ) -> Any:
-    """Apply one or more incremental edits (add attributes, methods, columns, relations, notes, documentation, remove/clear elements, or undo the previous change) to the current in-memory model.
+    """Apply incremental model edits or instant live in-place styling/property/stereotype/raw-element patches on an open Visual Paradigm diagram.
 
-    Use for targeted changes or reverting the last edit (`op='undo'`); use `build_diagram` when creating a new diagram from scratch.
-    Side effects: saves an undo snapshot before mutating (`op='remove'` deletes an element and its relations; `op='clear'` resets the model; `op='undo'` restores the prior snapshot), updates `.vp-mcp/architecture_graph.json`, and re-renders touched diagrams in Visual Paradigm via 127.0.0.1:19842 when `sync=true`.
+    Use for targeted changes, 1-to-1 styling tweaks (`set_style`, `set_property`, `add_stereotype`, `set_tagged_value`, `add_element`), or reverting (`op='undo'`); use `build_diagram` when creating a new diagram from scratch.
+    Side effects: saves an undo snapshot before mutating in-memory state, updates `.vp-mcp/architecture_graph.json`, and either patches the open VP diagram in-place via `POST /patch` (without redrawing) or re-renders touched diagrams via 127.0.0.1:19842 when `sync=true`.
     Returns applied operations, warnings, Live Sync / Geometry Audit output, and optionally a PNG preview if VP's AI Vision toggle is enabled.
     """
+    _LIVE_OPS = {
+        "set_style", "set_diagram_style", "set_property",
+        "add_stereotype", "remove_stereotype", "set_tagged_value",
+        "add_element", "add_connector", "delete_element",
+    }
     snap_taken = False
     try:
         prof = style_memory.load()
@@ -1089,6 +1212,8 @@ def patch_diagram(
         applied: list[str] = []
         warnings: list[str] = []
         touched: set[str] = set()
+        live_ops: list[dict[str, Any]] = []
+        has_structural_ops = False
 
         has_non_undo = any(isinstance(i, dict) and str(i.get("op", "")).strip().lower() != "undo" for i in (ops or []))
         if has_non_undo:
@@ -1100,6 +1225,35 @@ def patch_diagram(
                 continue
             op = str(item.get("op", "")).strip().lower()
 
+            if op in _LIVE_OPS:
+                # Mirror style/metadata changes into in-memory state when target node exists locally
+                tgt_ref = str(item.get("target") or item.get("name") or item.get("element") or "").strip()
+                node = state.find_node_by_name(tgt_ref) if tgt_ref else None
+                if node is not None:
+                    if op == "set_style" and isinstance(item.get("style"), dict):
+                        node.style.update(item["style"])
+                    elif op == "set_property":
+                        if isinstance(item.get("vp_properties"), dict):
+                            node.vp_properties.update(item["vp_properties"])
+                        elif item.get("property") and "value" in item:
+                            node.vp_properties[str(item["property"])] = item["value"]
+                    elif op == "add_stereotype" and item.get("stereotype"):
+                        st_val = str(item["stereotype"]).strip()
+                        if st_val and st_val not in node.stereotypes:
+                            node.stereotypes.append(st_val)
+                    elif op == "remove_stereotype" and item.get("stereotype"):
+                        st_val = str(item["stereotype"]).strip()
+                        node.stereotypes = [s for s in node.stereotypes if s.lower() != st_val.lower()]
+                    elif op == "set_tagged_value":
+                        if isinstance(item.get("tagged_values"), dict):
+                            node.tagged_values.update(item["tagged_values"])
+                        elif item.get("key"):
+                            node.tagged_values[str(item["key"])] = item.get("value", "")
+                live_ops.append(item)
+                applied.append(f"{op}({tgt_ref or 'diagram'})")
+                continue
+
+            has_structural_ops = True
             if op == "undo":
                 restored_label = state.undo()
                 if restored_label is None:
@@ -1230,19 +1384,35 @@ def patch_diagram(
             else:
                 warnings.append(f"Unknown patch op '{op}'.")
 
-        if applied:
+        if applied and has_structural_ops:
             arch_graph.sync_from_state(state, action_note=f"patch ({len(applied)} ops)")
         res_lines = [f"Applied {len(applied)} patch op(s): {', '.join(applied)}"]
         if warnings:
             res_lines.append("Warnings: " + "; ".join(warnings))
-        if sync and applied and _state_has_elements():
-            sync_msg, bridge, last_diag = _sync_or_export(
-                list(touched) if touched else None,
-                layout=layout,
-                connector_style=eff_conn,
-                preserve_layout=preserve_layout,
-            )
-            res_lines.append(sync_msg)
+        if sync and applied:
+            bridge = None
+            last_diag = diagram_name
+            if has_structural_ops and _state_has_elements():
+                sync_msg, bridge, last_diag = _sync_or_export(
+                    list(touched) if touched else None,
+                    layout=layout,
+                    connector_style=eff_conn,
+                    preserve_layout=preserve_layout,
+                )
+                res_lines.append(sync_msg)
+            if live_ops:
+                p_res = patch_vp_live(live_ops, diagram_name=diagram_name or last_diag or None)
+                if p_res and p_res.get("success"):
+                    last_diag = str(p_res.get("diagram") or last_diag or "")
+                    res_lines.append(f"Live Patch (in-place on '{last_diag}'): {', '.join(p_res.get('applied') or [])}")
+                    if p_res.get("warnings"):
+                        res_lines.append("VP Patch Notes: " + "; ".join(str(w) for w in p_res["warnings"][:8]))
+                    if bridge is None:
+                        bridge = check_vp_bridge()
+                elif p_res is not None:
+                    res_lines.append(f"Live Patch error: {p_res.get('error', 'unknown')}")
+                elif not has_structural_ops:
+                    res_lines.append(f"Visual Paradigm bridge offline ({get_vp_bridge_url()}); in-memory metadata updated where matched.")
             return _maybe_attach_vision("\n".join(res_lines), bridge, diagram_name=last_diag)
         return "\n".join(res_lines)
     except _MCPToolError:
@@ -1323,7 +1493,7 @@ def inspect_project(
             lines.append("  Tables: " + ", ".join(f"{e.name}({len(e.columns)})" for e in state.entities.values()))
 
     if src in ("auto", "vp"):
-        vp_data = inspect_vp_project(diagram_name=diagram_name or None)
+        vp_data = inspect_vp_project(diagram_name=diagram_name or None, include_styles=show_deep)
         if vp_data and vp_data.get("success"):
             lines.append(f"[VP Live] Project='{vp_data.get('project')}' ({len(vp_data.get('diagrams', []))} diagrams):")
             for d in vp_data.get("diagrams", []):
@@ -1335,6 +1505,25 @@ def inspect_project(
                         sname = s.get("name", "")
                         stype = s.get("type", "")
                         par = f" @{s['parent']}" if s.get("parent") else ""
+                        meta_bits: list[str] = []
+                        if s.get("stereotypes"):
+                            meta_bits.append("<<" + ",".join(s["stereotypes"]) + ">>")
+                        if s.get("tagged_values"):
+                            tvs = ", ".join(f"{k}={v}" for k, v in list(s["tagged_values"].items())[:4])
+                            meta_bits.append("{" + tvs + "}")
+                        if s.get("style"):
+                            st_obj = s["style"]
+                            st_parts: list[str] = []
+                            if st_obj.get("fill"):
+                                st_parts.append(f"fill={st_obj['fill']}")
+                            elif st_obj.get("fill_gradient"):
+                                g = st_obj["fill_gradient"]
+                                st_parts.append(f"grad={g.get('color1','')}->{g.get('color2','')}")
+                            if isinstance(st_obj.get("line"), dict) and st_obj["line"].get("color"):
+                                st_parts.append(f"line={st_obj['line']['color']}")
+                            if st_parts:
+                                meta_bits.append("[" + " ".join(st_parts) + "]")
+                        meta_str = (" " + " ".join(meta_bits)) if meta_bits else ""
                         if s.get("columns"):
                             cols = ", ".join(
                                 f"{c['name']}:{c.get('type','')}"
@@ -1343,14 +1532,14 @@ def inspect_project(
                                 + (" UQ" if c.get("is_unique") else "")
                                 for c in s["columns"]
                             )
-                            lines.append(f"      [{stype}] {sname}{par} ({cols})")
+                            lines.append(f"      [{stype}] {sname}{par}{meta_str} ({cols})")
                         elif s.get("attributes") or s.get("methods"):
                             mems = [f"{a['name']}:{a.get('type','')}" for a in s.get("attributes", [])] + [
                                 f"{m['name']}():{m.get('return_type','void')}" for m in s.get("methods", [])
                             ]
-                            lines.append(f"      [{stype}] {sname}{par} ({', '.join(mems[:12])})")
+                            lines.append(f"      [{stype}] {sname}{par}{meta_str} ({', '.join(mems[:12])})")
                         elif sname:
-                            lines.append(f"      [{stype}] {sname}{par}")
+                            lines.append(f"      [{stype}] {sname}{par}{meta_str}")
                     for c in d.get("connectors", [])[:35]:
                         lbl = f" : {c['name']}" if c.get("name") else ""
                         lines.append(f"      -- {c.get('from','')} -[{c.get('type','')}]-> {c.get('to','')}{lbl}")
@@ -1676,6 +1865,37 @@ def _run_project_memory(
     )
 
 
+def vp_catalog(
+    scope: Annotated[
+        Literal["summary", "diagrams", "elements", "shapes", "inspect_type"],
+        Field(description="Catalog lookup mode: 'summary' (counts by category), 'diagrams' (all 89 VP diagram types), 'elements' (1,318 factory model types), 'shapes' (UI shape constants), or 'inspect_type' (exact setters, child creators, constants, and UI properties for one VP type)."),
+    ] = "summary",
+    query: Annotated[
+        str,
+        Field(description="Substring filter for 'diagrams'/'elements'/'shapes', or exact/partial VP type name for 'inspect_type' (e.g. 'DBTable', 'DBTrigger', 'Class', 'State2', 'TimingFrame')."),
+    ] = "",
+    limit: Annotated[
+        int,
+        Field(ge=1, le=200, description="Maximum number of catalog entries returned for list scopes (1-200, default 40)."),
+    ] = 40,
+) -> str:
+    """Query Visual Paradigm's live OpenAPI SDK catalog to discover exact diagram types, model element types, shape constants, and native property setters.
+
+    Use before creating advanced or uncommon Visual Paradigm objects via `raw_elements`/`raw_connectors`, `vp_properties`, or `patch_diagram(op='add_element'|'set_property')`; read `vp://styling-guide` for 1-to-1 formatting keys.
+    Read-only introspection with no side effects; requires Visual Paradigm Live Sync on 127.0.0.1:19842.
+    Returns compact JSON listing matching VP OpenAPI types or exact property/setter signatures for `inspect_type`.
+    """
+    res = query_vp_catalog(scope=scope, query=query, limit=limit)
+    if not res:
+        raise _MCPToolError(
+            f"Visual Paradigm Live Sync is not reachable at {get_vp_bridge_url()}. "
+            "Open Visual Paradigm and click MCP -> Connect to query its live OpenAPI catalog."
+        )
+    if not res.get("success"):
+        raise _MCPToolError(str(res.get("error", "Catalog query failed.")))
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
 def _make_annotations(
     title: str,
     *,
@@ -1698,17 +1918,18 @@ def _make_annotations(
 
 
 def register_all_tools(mcp: Any) -> None:
-    """Register the 9 focused MCP tools, 4 MCP Resources, and 4 MCP Prompts."""
+    """Register the 10 focused MCP tools, 5 MCP Resources, and 4 MCP Prompts."""
     tool_specs = (
         (read_requirements, _make_annotations("Read Requirements Document", read_only=True, idempotent=True)),
-        (build_diagram, _make_annotations("Build UML or ER Diagram", destructive=True)),
-        (patch_diagram, _make_annotations("Patch Diagram Model", destructive=True)),
+        (build_diagram, _make_annotations("Build UML, ER, or Universal VP Diagram", destructive=True)),
+        (patch_diagram, _make_annotations("Patch Diagram Model or Live Style", destructive=True)),
         (layout_diagram, _make_annotations("Auto-Layout VP Diagram", idempotent=True)),
         (inspect_project, _make_annotations("Inspect Project and VP Diagrams", read_only=True, idempotent=True)),
         (export_diagram, _make_annotations("Export or Sync Diagram", idempotent=True)),
         (get_blueprint, _make_annotations("Get Diagram Spec Blueprint", read_only=True, idempotent=True)),
         (scan_codebase, _make_annotations("Scan Codebase to Diagram", destructive=True)),
         (project_memory, _make_annotations("Manage Project Graph & Style Memory", destructive=True)),
+        (vp_catalog, _make_annotations("Inspect Visual Paradigm OpenAPI Catalog", read_only=True, idempotent=True)),
     )
     for fn, ann in tool_specs:
         try:
@@ -1720,8 +1941,13 @@ def register_all_tools(mcp: Any) -> None:
     if hasattr(mcp, "resource"):
         @mcp.resource("vp://dsl-guide")
         def resource_dsl_guide() -> str:
-            """Compact 1-line DSL syntax reference for all 8 UML and ERD diagram types."""
+            """Compact 1-line DSL syntax reference for all UML and ERD diagram types."""
             return DSL_GUIDE_TEXT
+
+        @mcp.resource("vp://styling-guide")
+        def resource_styling_guide() -> str:
+            """Reference for 1-to-1 Visual Paradigm colors, gradients, fonts, compartments, stereotypes, tagged values, and raw VP elements."""
+            return STYLING_GUIDE_TEXT
 
         @mcp.resource("vp://style-profile")
         def resource_style_profile() -> str:

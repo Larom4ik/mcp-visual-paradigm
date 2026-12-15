@@ -134,7 +134,8 @@ public final class NativeDiagramRenderer {
             boolean replace = SimpleJson.bool(dSpec, "replace", replaceExisting);
             boolean preserveLayout = SimpleJson.bool(dSpec, "preserve_layout", defaultPreserveLayout);
 
-            IDiagramUIModel diag = renderSingleDiagram(dm, project, dType, dName, dSpec, replace, preserveLayout, layoutMode, connStyle);
+            List<String> diagWarnings = new ArrayList<String>();
+            IDiagramUIModel diag = renderSingleDiagram(dm, project, dType, dName, dSpec, replace, preserveLayout, layoutMode, connStyle, diagWarnings);
             if (diag != null) {
                 lastOpened = diag;
                 Map<String, Object> info = new LinkedHashMap<String, Object>();
@@ -143,6 +144,9 @@ public final class NativeDiagramRenderer {
                 IDiagramElement[] elems = diag.toDiagramElementArray();
                 info.put("elements", elems != null ? elems.length : 0);
                 info.put("audit", auditDiagramGeometry(diag));
+                if (!diagWarnings.isEmpty()) {
+                    info.put("warnings", diagWarnings);
+                }
                 createdDiagrams.add(info);
             }
         }
@@ -200,6 +204,10 @@ public final class NativeDiagramRenderer {
      * (columns, attributes, methods, connectors, bounds) and geometry audit.
      */
     public static Map<String, Object> inspectProject(String filterDiagramName) {
+        return inspectProject(filterDiagramName, false);
+    }
+
+    public static Map<String, Object> inspectProject(String filterDiagramName, boolean includeStyles) {
         Map<String, Object> response = new LinkedHashMap<String, Object>();
         ApplicationManager app = ApplicationManager.instance();
         if (app == null || app.getProjectManager() == null || app.getProjectManager().getProject() == null) {
@@ -243,6 +251,13 @@ public final class NativeDiagramRenderer {
                             cInfo.put("from", fromName);
                             cInfo.put("to", toName);
                             cInfo.put("name", (me != null && me.getName() != null) ? me.getName() : "");
+                            if (me != null) {
+                                UniversalModelEngine.readModelMetadata(me, cInfo);
+                            }
+                            if (includeStyles) {
+                                Map<String, Object> cStyle = StyleEngine.readElementStyle(conn);
+                                if (!cStyle.isEmpty()) cInfo.put("style", cStyle);
+                            }
                             connectors.add(cInfo);
                         } else if (el instanceof IShapeUIModel) {
                             IShapeUIModel sh = (IShapeUIModel) el;
@@ -313,6 +328,14 @@ public final class NativeDiagramRenderer {
                                     }
                                 }
                                 sInfo.put("methods", opsOut);
+                            }
+
+                            if (me != null) {
+                                UniversalModelEngine.readModelMetadata(me, sInfo);
+                            }
+                            if (includeStyles) {
+                                Map<String, Object> sStyle = StyleEngine.readElementStyle(sh);
+                                if (!sStyle.isEmpty()) sInfo.put("style", sStyle);
                             }
 
                             shapes.add(sInfo);
@@ -449,7 +472,8 @@ public final class NativeDiagramRenderer {
             boolean replace,
             boolean preserveLayout,
             String layoutMode,
-            String connStyleName
+            String connStyleName,
+            List<String> warnings
     ) {
         Map<String, int[]> savedBounds = new LinkedHashMap<String, int[]>();
         Map<String, Point[]> savedConnPoints = new LinkedHashMap<String, Point[]>();
@@ -493,13 +517,21 @@ public final class NativeDiagramRenderer {
             hasContainerNesting = renderDeploymentDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle);
         } else if ("ComponentDiagram".equalsIgnoreCase(dType)) {
             hasContainerNesting = renderComponentDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle);
-        } else if ("SequenceDiagram".equalsIgnoreCase(dType)) {
+        } else if ("SequenceDiagram".equalsIgnoreCase(dType) || "InteractionDiagram".equalsIgnoreCase(dType)) {
             renderSequenceDiagram(dm, diagram, spec);
             hasContainerNesting = true; // Sequence diagrams manage their own vertical timeline layout
         }
 
+        // Render universal raw VP elements/connectors (any of the 1,318 openapi.jar types)
+        UniversalModelEngine.renderRawElementsAndConnectors(
+                dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle, warnings
+        );
+
         // Render universal Notes and Anchor links
         renderNotes(dm, diagram, spec, modelById, shapeById);
+
+        // Apply universal 1-to-1 styles, stereotypes, tagged values, and vp_properties
+        applyUniversalSpecMetadata(diagram, spec, modelById, shapeById, warnings);
 
         // Open diagram first so VP layout & font metrics engine is fully initialized
         dm.openDiagram(diagram);
@@ -518,6 +550,75 @@ public final class NativeDiagramRenderer {
         }
 
         return diagram;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void applyUniversalSpecMetadata(
+            IDiagramUIModel diagram,
+            Map<String, Object> spec,
+            Map<String, IModelElement> modelById,
+            Map<String, IShapeUIModel> shapeById,
+            List<String> warnings
+    ) {
+        if (spec == null) return;
+
+        Map<String, Object> diagStyle = SimpleJson.map(spec, "diagram_style");
+        if (diagStyle == null) diagStyle = SimpleJson.map(spec, "style");
+        if (diagStyle != null && !diagStyle.isEmpty()) {
+            StyleEngine.applyDiagramStyle(diagram, diagStyle, warnings);
+        }
+
+        String[] itemLists = new String[] {
+                "packages", "classes", "entities", "actors", "use_cases", "states",
+                "partitions", "nodes", "artifacts", "components", "interfaces", "ports", "notes"
+        };
+        for (String listKey : itemLists) {
+            List<Map<String, Object>> items = SimpleJson.listOfMaps(spec, listKey);
+            for (Map<String, Object> item : items) {
+                boolean hasMeta = item.containsKey("stereotypes") || item.containsKey("stereotype")
+                        || item.containsKey("tagged_values") || item.containsKey("vp_properties")
+                        || item.containsKey("html_documentation");
+                Map<String, Object> itemStyle = SimpleJson.map(item, "style");
+                if (!hasMeta && (itemStyle == null || itemStyle.isEmpty())) {
+                    continue;
+                }
+                String id = SimpleJson.str(item, "id", SimpleJson.str(item, "name", ""));
+                if (id.isEmpty()) continue;
+
+                IModelElement model = modelById.get(id);
+                if (model != null && hasMeta) {
+                    UniversalModelEngine.applyMetadataAndProperties(model, item, warnings);
+                }
+                IShapeUIModel shape = shapeById.get(id);
+                if (shape != null && itemStyle != null && !itemStyle.isEmpty()) {
+                    StyleEngine.applyElementStyle(shape, itemStyle, warnings);
+                }
+            }
+        }
+
+        // Optional diagram-level element_styles map: { "EntityNameOrId": { "fill": "#...", ... } }
+        Map<String, Object> elemStyles = SimpleJson.map(spec, "element_styles");
+        if (elemStyles != null && !elemStyles.isEmpty()) {
+            IDiagramElement[] allElems = diagram.toDiagramElementArray();
+            for (Map.Entry<String, Object> entry : elemStyles.entrySet()) {
+                if (!(entry.getValue() instanceof Map)) continue;
+                String targetKey = entry.getKey();
+                Map<String, Object> stMap = (Map<String, Object>) entry.getValue();
+                IShapeUIModel sh = shapeById.get(targetKey);
+                if (sh != null) {
+                    StyleEngine.applyElementStyle(sh, stMap, warnings);
+                    continue;
+                }
+                if (allElems != null) {
+                    for (IDiagramElement el : allElems) {
+                        IModelElement me = el.getMetaModelElement();
+                        if (me != null && me.getName() != null && targetKey.equalsIgnoreCase(me.getName().trim())) {
+                            StyleEngine.applyElementStyle(el, stMap, warnings);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private static String shapeLayoutKey(IShapeUIModel shape) {
@@ -712,6 +813,7 @@ public final class NativeDiagramRenderer {
     }
 
     private static String resolveDiagramType(String dType) {
+        if (dType == null || dType.trim().isEmpty()) return IDiagramTypeConstants.DIAGRAM_TYPE_CLASS_DIAGRAM;
         if ("ERDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_ER_DIAGRAM;
         if ("UseCaseDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_USE_CASE_DIAGRAM;
         if ("StateDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_STATE_DIAGRAM;
@@ -719,7 +821,24 @@ public final class NativeDiagramRenderer {
         if ("DeploymentDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_DEPLOYMENT_DIAGRAM;
         if ("ComponentDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_COMPONENT_DIAGRAM;
         if ("SequenceDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_INTERACTION_DIAGRAM;
-        return IDiagramTypeConstants.DIAGRAM_TYPE_CLASS_DIAGRAM;
+        if ("ClassDiagram".equalsIgnoreCase(dType)) return IDiagramTypeConstants.DIAGRAM_TYPE_CLASS_DIAGRAM;
+
+        // Universal lookup across all 89 IDiagramTypeConstants
+        String norm = UniversalModelEngine.normalizeKey(dType);
+        try {
+            for (java.lang.reflect.Field f : IDiagramTypeConstants.class.getFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) && f.getType() == String.class
+                        && f.getName().startsWith("DIAGRAM_TYPE_")) {
+                    String val = (String) f.get(null);
+                    if (val != null && (val.equalsIgnoreCase(dType)
+                            || UniversalModelEngine.normalizeKey(val).equals(norm)
+                            || UniversalModelEngine.normalizeKey(f.getName().substring("DIAGRAM_TYPE_".length())).equals(norm))) {
+                        return val;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return dType.trim();
     }
 
     private static int resolveConnectorStyle(String style) {

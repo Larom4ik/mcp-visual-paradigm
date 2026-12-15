@@ -31,8 +31,10 @@ import java.util.concurrent.ThreadFactory;
  *
  * Endpoints:
  *   GET  /health        - server & project status
- *   GET  /project       - inspect open diagrams & shapes
- *   POST /render        - native OpenAPI diagram creation + auto-layout (no XMI)
+ *   GET  /catalog       - live cached openapi.jar catalog (diagrams, elements, shapes, inspect_type)
+ *   GET  /project       - inspect open diagrams, shapes, metadata & optional styles
+ *   POST /render        - native OpenAPI diagram creation + styling + auto-layout (no XMI)
+ *   POST /patch         - live in-place edits (style, properties, stereotypes, tagged values, raw elements)
  *   POST /layout        - apply VP native layout & orthogonal connector routing
  *   POST /import        - legacy/offline XMI 2.1 import
  *   POST /export_image  - export active or named diagram to PNG
@@ -40,7 +42,7 @@ import java.util.concurrent.ThreadFactory;
 public class MCPSyncServer {
 
     public static final int DEFAULT_PORT = 19842;
-    public static final String PROTOCOL_VERSION = "2.0";
+    public static final String PROTOCOL_VERSION = "2.1";
     private static final int MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MB
     private static final int MAX_LINE_BYTES = 8192;
     private static final int MAX_HEADERS = 64;
@@ -289,6 +291,9 @@ public class MCPSyncServer {
             if ("/health".equals(path) || "/status".equals(path)) {
                 if (!"GET".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use GET for " + path)); return; }
                 handleHealth(out);
+            } else if ("/catalog".equals(path)) {
+                if (!"GET".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use GET for /catalog")); return; }
+                handleCatalog(out, query);
             } else if ("/project".equals(path)) {
                 if (!"GET".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use GET for /project")); return; }
                 handleProject(out, query);
@@ -298,6 +303,9 @@ public class MCPSyncServer {
             } else if ("/render".equals(path)) {
                 if (!"POST".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use POST for /render")); return; }
                 handleRender(out, body);
+            } else if ("/patch".equals(path)) {
+                if (!"POST".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use POST for /patch")); return; }
+                handlePatch(out, body);
             } else if ("/layout".equals(path)) {
                 if (!"POST".equals(method)) { sendJson(out, 405, "Method Not Allowed", errorMap("Use POST for /layout")); return; }
                 handleLayout(out, body);
@@ -359,12 +367,55 @@ public class MCPSyncServer {
         res.put("status", "ok");
         res.put("protocol", PROTOCOL_VERSION);
         res.put("native_render", Boolean.TRUE);
+        res.put("universal_engine", Boolean.TRUE);
         res.put("app", "Visual Paradigm");
         res.put("java", System.getProperty("java.version", "unknown"));
         res.put("project", projectName);
         res.put("diagram_count", diagramCount);
         res.put("vision_enabled", Boolean.valueOf(visionEnabled));
         sendJson(out, 200, "OK", res);
+    }
+
+    private void handleCatalog(OutputStream out, String query) throws IOException {
+        Map<String, String> params = parseQueryParams(query);
+        String scope = params.get("scope");
+        String q = params.get("query");
+        int limit = 50;
+        String rawLimit = params.get("limit");
+        if (rawLimit != null && !rawLimit.trim().isEmpty()) {
+            try { limit = Integer.parseInt(rawLimit.trim()); } catch (NumberFormatException ignored) {}
+        }
+        Map<String, Object> res = CatalogIntrospector.query(scope, q, limit);
+        sendJson(out, 200, "OK", res);
+    }
+
+    private void handlePatch(OutputStream out, String body) throws IOException {
+        if (body == null || body.trim().isEmpty()) {
+            sendJson(out, 400, "Bad Request", errorMap("Empty JSON body for /patch"));
+            return;
+        }
+        final Map<String, Object> payload;
+        try {
+            payload = SimpleJson.parseObject(body);
+        } catch (Exception ex) {
+            sendJson(out, 400, "Bad Request", errorMap("Invalid JSON: " + ex.getMessage()));
+            return;
+        }
+
+        final Map<String, Object>[] resultHolder = createMapHolder();
+        runOnEdtAndWait(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    resultHolder[0] = UniversalModelEngine.applyLivePatch(payload);
+                } catch (Throwable ex) {
+                    ex.printStackTrace();
+                    resultHolder[0] = errorMap("Patch error: " + ex.getMessage());
+                }
+            }
+        }, resultHolder);
+
+        sendJson(out, 200, "OK", resultHolder[0]);
     }
 
     private void handleSyncUi(OutputStream out) throws IOException {
@@ -381,12 +432,15 @@ public class MCPSyncServer {
     private void handleProject(OutputStream out, String query) throws IOException {
         Map<String, String> params = parseQueryParams(query);
         final String filterDiag = params.get("diagram");
+        final boolean includeStyles = "true".equalsIgnoreCase(params.get("styles"))
+                || "true".equalsIgnoreCase(params.get("detailed"))
+                || "1".equals(params.get("styles"));
         final Map<String, Object>[] resultHolder = createMapHolder();
 
         runOnEdtAndWait(new Runnable() {
             @Override
             public void run() {
-                resultHolder[0] = NativeDiagramRenderer.inspectProject(filterDiag);
+                resultHolder[0] = NativeDiagramRenderer.inspectProject(filterDiag, includeStyles);
             }
         }, resultHolder);
 

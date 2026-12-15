@@ -81,6 +81,10 @@ class ProjectState:
             self.notes: dict[str, NoteNode] = {}
             self.system_boundary: Optional[SystemBoundaryNode] = None
             self.diagram_names: dict[str, str] = {}
+            self.diagram_styles: dict[str, dict[str, Any]] = {}
+            self.element_styles: dict[str, dict[str, dict[str, Any]]] = {}
+            self.raw_elements: dict[str, list[dict[str, Any]]] = {}
+            self.raw_connectors: dict[str, list[dict[str, Any]]] = {}
             self.relations: list[RelationModel] = []
             self._snapshots: list[tuple[str, dict[str, Any]]] = []
             self._initialized = True
@@ -107,6 +111,10 @@ class ProjectState:
                 "notes": copy.deepcopy(self.notes),
                 "system_boundary": copy.deepcopy(self.system_boundary),
                 "diagram_names": copy.deepcopy(self.diagram_names),
+                "diagram_styles": copy.deepcopy(self.diagram_styles),
+                "element_styles": copy.deepcopy(self.element_styles),
+                "raw_elements": copy.deepcopy(self.raw_elements),
+                "raw_connectors": copy.deepcopy(self.raw_connectors),
                 "relations": copy.deepcopy(self.relations),
             }
             self._snapshots.append((label or "snapshot", snap))
@@ -138,6 +146,10 @@ class ProjectState:
             self.notes = snap["notes"]
             self.system_boundary = snap["system_boundary"]
             self.diagram_names = snap["diagram_names"]
+            self.diagram_styles = snap.get("diagram_styles", {})
+            self.element_styles = snap.get("element_styles", {})
+            self.raw_elements = snap.get("raw_elements", {})
+            self.raw_connectors = snap.get("raw_connectors", {})
             self.relations = snap["relations"]
             return label
 
@@ -162,6 +174,10 @@ class ProjectState:
             self.notes.clear()
             self.system_boundary = None
             self.diagram_names.clear()
+            self.diagram_styles.clear()
+            self.element_styles.clear()
+            self.raw_elements.clear()
+            self.raw_connectors.clear()
             self.relations.clear()
 
     def set_diagram_name(self, diag_type: str, name: str) -> None:

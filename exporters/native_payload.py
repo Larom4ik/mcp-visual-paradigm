@@ -57,6 +57,31 @@ def _bounds_dict(p: Optional[NodePlacement]) -> dict[str, int]:
     return {"x": int(p.x), "y": int(p.y), "w": int(p.width), "h": int(p.height)}
 
 
+def _node_meta(node: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if getattr(node, "style", None):
+        out["style"] = node.style
+    if getattr(node, "stereotypes", None):
+        out["stereotypes"] = list(node.stereotypes)
+    if getattr(node, "tagged_values", None):
+        out["tagged_values"] = dict(node.tagged_values)
+    if getattr(node, "vp_properties", None):
+        out["vp_properties"] = dict(node.vp_properties)
+    return out
+
+
+def _attach_diagram_extras(diag_dict: dict[str, Any], state: ProjectState, dtype: str) -> dict[str, Any]:
+    if state.diagram_styles.get(dtype):
+        diag_dict["diagram_style"] = state.diagram_styles[dtype]
+    if state.element_styles.get(dtype):
+        diag_dict["element_styles"] = state.element_styles[dtype]
+    if state.raw_elements.get(dtype):
+        diag_dict["raw_elements"] = state.raw_elements[dtype]
+    if state.raw_connectors.get(dtype):
+        diag_dict["raw_connectors"] = state.raw_connectors[dtype]
+    return diag_dict
+
+
 def _wrap_note_text(text: str, width: int = 34) -> str:
     """Wrap long single-line note text so sticky notes render as compact boxes instead of wide strips."""
     if "\n" in text or len(text) <= width:
@@ -139,6 +164,7 @@ def build_native_render_payload(
                 "description": pkg.description,
             }
             item.update(_bounds_dict(placements.get(pid)))
+            item.update(_node_meta(pkg))
             pkg_list.append(item)
 
         cls_list = []
@@ -175,6 +201,7 @@ def build_native_render_payload(
                 ],
             }
             item.update(_bounds_dict(placements.get(cid)))
+            item.update(_node_meta(cls))
             cls_list.append(item)
 
         rel_list = []
@@ -238,6 +265,7 @@ def build_native_render_payload(
                 "columns": cols_out,
             }
             item.update(_bounds_dict(placements.get(eid)))
+            item.update(_node_meta(ent))
             ent_list.append(item)
 
         rel_list = [
@@ -268,12 +296,14 @@ def build_native_render_payload(
         for aid, act in state.actors.items():
             item = {"id": aid, "name": act.name, "description": act.description}
             item.update(_bounds_dict(placements.get(aid)))
+            item.update(_node_meta(act))
             actors_out.append(item)
 
         ucs_out = []
         for uid, uc in state.use_cases.items():
             item = {"id": uid, "name": uc.name, "description": uc.description}
             item.update(_bounds_dict(placements.get(uid)))
+            item.update(_node_meta(uc))
             ucs_out.append(item)
 
         sb_out = None
@@ -334,6 +364,7 @@ def build_native_render_payload(
                 "description": st.description,
             }
             item.update(_bounds_dict(placements.get(sid)))
+            item.update(_node_meta(st))
             states_out.append(item)
 
         tr_out = [
@@ -364,6 +395,7 @@ def build_native_render_payload(
         for pid, part in state.activity_partitions.items():
             item = {"id": pid, "name": part.name, "description": part.description}
             item.update(_bounds_dict(placements.get(pid)))
+            item.update(_node_meta(part))
             parts_out.append(item)
 
         nodes_out = []
@@ -376,6 +408,7 @@ def build_native_render_payload(
                 "description": node.description,
             }
             item.update(_bounds_dict(placements.get(nid)))
+            item.update(_node_meta(node))
             nodes_out.append(item)
 
         flows_out = []
@@ -417,6 +450,7 @@ def build_native_render_payload(
                 "description": node.description,
             }
             item.update(_bounds_dict(placements.get(nid)))
+            item.update(_node_meta(node))
             nodes_out.append(item)
 
         arts_out = []
@@ -429,6 +463,7 @@ def build_native_render_payload(
                 "description": art.description,
             }
             item.update(_bounds_dict(placements.get(aid)))
+            item.update(_node_meta(art))
             arts_out.append(item)
 
         rels_out = []
@@ -475,6 +510,7 @@ def build_native_render_payload(
                 "description": comp.description,
             }
             item.update(_bounds_dict(placements.get(cid)))
+            item.update(_node_meta(comp))
             comps_out.append(item)
 
         rels_out = [
@@ -539,6 +575,30 @@ def build_native_render_payload(
             "fragments": frags_out,
             "messages": msgs_out,
         })
+
+    # Attach universal styles/raw elements to all populated diagrams
+    emitted_types = set()
+    for d in diagrams:
+        dt = d["type"]
+        emitted_types.add(dt)
+        _attach_diagram_extras(d, state, dt)
+
+    # 9. Any standalone universal/raw diagrams (any of the 89 VP IDiagramTypeConstants)
+    extra_types = set(state.raw_elements.keys()) | set(state.raw_connectors.keys())
+    for dt in sorted(extra_types):
+        if dt in emitted_types:
+            continue
+        if wanted is not None and dt.lower() not in wanted:
+            continue
+        raw_diag: dict[str, Any] = {
+            "type": dt,
+            "name": state.diagram_names.get(dt, dt),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+        }
+        _attach_diagram_extras(raw_diag, state, dt)
+        diagrams.append(raw_diag)
 
     return {
         "project_name": state.name,
@@ -614,10 +674,44 @@ def layout_in_visual_paradigm(
     return _http_json("/layout", method="POST", payload=payload, timeout=12.0)
 
 
-def inspect_vp_project(diagram_name: Optional[str] = None) -> Optional[dict[str, Any]]:
-    """Read live diagram list and shapes from the currently open Visual Paradigm project."""
-    q = f"?diagram={urllib.parse.quote(diagram_name)}" if diagram_name else ""
+def inspect_vp_project(
+    diagram_name: Optional[str] = None,
+    include_styles: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Read live diagram list, shapes, metadata, and optional 1-to-1 styles from Visual Paradigm."""
+    params: list[str] = []
+    if diagram_name:
+        params.append(f"diagram={urllib.parse.quote(diagram_name)}")
+    if include_styles:
+        params.append("styles=true")
+    q = ("?" + "&".join(params)) if params else ""
     return _http_json(f"/project{q}", method="GET", timeout=5.0)
+
+
+def query_vp_catalog(
+    scope: str = "summary",
+    query: str = "",
+    limit: int = 50,
+) -> Optional[dict[str, Any]]:
+    """Query the live cached Visual Paradigm OpenAPI catalog (GET /catalog)."""
+    params = [
+        f"scope={urllib.parse.quote(scope or 'summary')}",
+        f"limit={int(limit)}",
+    ]
+    if query:
+        params.append(f"query={urllib.parse.quote(query)}")
+    return _http_json("/catalog?" + "&".join(params), method="GET", timeout=5.0)
+
+
+def patch_vp_live(
+    operations: list[dict[str, Any]],
+    diagram_name: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Apply live in-place style/property/stereotype/tagged-value/raw-element edits on an open VP diagram (POST /patch)."""
+    payload: dict[str, Any] = {"operations": operations}
+    if diagram_name:
+        payload["diagram"] = diagram_name
+    return _http_json("/patch", method="POST", payload=payload, timeout=12.0)
 
 
 def export_vp_image(

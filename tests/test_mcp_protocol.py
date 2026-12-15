@@ -19,7 +19,9 @@ def test_vp_bridge_url_env_override(monkeypatch):
 def test_mcp_tools_annotations_and_errors():
     async def _run():
         tools = await main.mcp.list_tools()
-        assert len(tools) == 9
+        assert len(tools) == 10
+        names = {t.name for t in tools}
+        assert "vp_catalog" in names
         for t in tools:
             dumped = t.model_dump(by_alias=True, exclude_none=True)
             assert dumped.get("annotations"), f"Missing annotations on {dumped['name']}"
@@ -35,6 +37,90 @@ def test_mcp_tools_annotations_and_errors():
         assert "classes" in text
 
     anyio.run(_run)
+
+
+def test_universal_style_metadata_and_raw_diagram_payload():
+    from core.models import ClassNode
+    from core.state import ProjectState
+    from exporters.native_payload import build_native_render_payload
+    from mcp_tools.tools import _norm_diagram_type, _populate_universal_extras
+
+    st = ProjectState("StyleTest")
+    st.clear(name="StyleTest")
+    cls = ClassNode(
+        name="Order",
+        style={"fill": "#E8F4FD", "line": {"color": "#2B6CB0", "weight": 2.0}},
+        stereotypes=["entity", "aggregateRoot"],
+        tagged_values={"owner": "billing", "tier": 1},
+        vp_properties={"leaf": True},
+    )
+    st.add_node(cls)
+    st.diagram_styles["ClassDiagram"] = {"background": "#FAFAFA", "show_tagged_values": True}
+    st.element_styles["ClassDiagram"] = {"Order": {"font": {"bold": True, "size": 12}}}
+
+    payload = build_native_render_payload(st)
+    assert len(payload["diagrams"]) == 1
+    d = payload["diagrams"][0]
+    assert d["diagram_style"]["background"] == "#FAFAFA"
+    assert d["element_styles"]["Order"]["font"]["bold"] is True
+    c_out = d["classes"][0]
+    assert c_out["style"]["fill"] == "#E8F4FD"
+    assert c_out["stereotypes"] == ["entity", "aggregateRoot"]
+    assert c_out["tagged_values"]["owner"] == "billing"
+    assert c_out["vp_properties"]["leaf"] is True
+
+    # Standalone universal/raw diagram (any of the 89 VP diagram types)
+    assert _norm_diagram_type("raw", "ObjectDiagram") == "ObjectDiagram"
+    assert _norm_diagram_type("TimingDiagram") == "TimingDiagram"
+    st.clear(name="RawTest")
+    _populate_universal_extras(
+        "ObjectDiagram",
+        {
+            "raw_elements": [{"id": "o1", "vp_model_type": "InstanceSpecification", "name": "order1 : Order"}],
+            "raw_connectors": [{"vp_model_type": "Link", "source_id": "o1", "target_id": "o1"}],
+        },
+    )
+    raw_payload = build_native_render_payload(st)
+    assert len(raw_payload["diagrams"]) == 1
+    assert raw_payload["diagrams"][0]["type"] == "ObjectDiagram"
+    assert len(raw_payload["diagrams"][0]["raw_elements"]) == 1
+    assert len(raw_payload["diagrams"][0]["raw_connectors"]) == 1
+
+
+def test_patch_diagram_live_ops_mirror_in_memory(monkeypatch):
+    from core.models import ClassNode
+    from core.state import state
+    import mcp_tools.tools as tools_mod
+
+    state.clear(name="LivePatchTest")
+    state.add_node(ClassNode(name="Invoice"))
+
+    captured = {}
+
+    def _fake_patch_live(ops, diagram_name=None):
+        captured["ops"] = ops
+        captured["diagram_name"] = diagram_name
+        return {"success": True, "diagram": diagram_name or "Class Diagram", "applied": ["set_style(Invoice)"]}
+
+    monkeypatch.setattr(tools_mod, "patch_vp_live", _fake_patch_live)
+    monkeypatch.setattr(tools_mod, "check_vp_bridge", lambda: {"status": "ok", "vision_enabled": False})
+
+    out = tools_mod.patch_diagram(
+        ops=[
+            {"op": "set_style", "target": "Invoice", "style": {"fill": "#FEFCE8"}},
+            {"op": "add_stereotype", "target": "Invoice", "stereotype": "aggregate"},
+            {"op": "set_tagged_value", "target": "Invoice", "key": "owner", "value": "finance"},
+        ],
+        diagram_name="Billing Class",
+    )
+    assert "Live Patch" in str(out)
+    assert captured["diagram_name"] == "Billing Class"
+    assert len(captured["ops"]) == 3
+    inv = state.find_class("Invoice")
+    assert inv is not None
+    assert inv.style["fill"] == "#FEFCE8"
+    assert "aggregate" in inv.stereotypes
+    assert inv.tagged_values["owner"] == "finance"
 
 
 def test_state_undo_and_preserve_layout_payload():

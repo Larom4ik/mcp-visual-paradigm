@@ -6,10 +6,14 @@ from pydantic import BaseModel, Field, model_validator
 
 # Base Node with auto-generated unique XMI ID
 class BaseNode(BaseModel):
-    """Base architectural node carrying an XML-valid unique XMI ID and rich documentation."""
+    """Base architectural node carrying an XML-valid unique XMI ID, docs, and optional VP 1-to-1 styling/metadata."""
 
     id: str = Field(default_factory=lambda: "xmi_" + uuid.uuid4().hex)
     description: str = Field(default="", description="Description or documentation text for Open Specification")
+    style: dict[str, Any] = Field(default_factory=dict, description="Optional 1-to-1 Visual Paradigm visual style (fill, fill_gradient, line, font, compartments, etc.)")
+    stereotypes: list[str] = Field(default_factory=list, description="Optional UML/VP stereotypes applied to the model element")
+    tagged_values: dict[str, Any] = Field(default_factory=dict, description="Optional key-value Tagged Values on the model element")
+    vp_properties: dict[str, Any] = Field(default_factory=dict, description="Optional native Visual Paradigm OpenAPI model properties")
 
 
 # ---------------------------------------------------------
