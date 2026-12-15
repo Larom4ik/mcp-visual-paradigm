@@ -423,10 +423,127 @@ def get_sequence_diagram_blueprint() -> Dict[str, Any]:
     }
 
 
+def get_object_diagram_blueprint() -> Dict[str, Any]:
+    return {
+        "project_name": "OrderSnapshot",
+        "diagram_name": "Order Runtime Snapshot",
+        "objects": [
+            "customer1 : Customer (name = 'Alice', tier = 'Gold')",
+            "order104 : Order (total = 249.50, status = 'PAID')",
+            "item1 : OrderItem (sku = 'KB-01', qty = 1)",
+        ],
+        "links": ["customer1 -- order104 : places", "order104 -- item1 : items"],
+    }
+
+
+def get_package_diagram_blueprint() -> Dict[str, Any]:
+    return {
+        "project_name": "LayeredSystem",
+        "diagram_name": "System Packages",
+        "packages": ["Platform [model]", "WebUI @Platform", "Application @Platform", "Domain [subsystem] @Platform", "Infrastructure @Platform"],
+        "relations": ["WebUI ..> Application <<import>>", "Application ..> Domain <<import>>", "Infrastructure ..> Domain <<import>>"],
+    }
+
+
+def get_composite_structure_diagram_blueprint() -> Dict[str, Any]:
+    return {
+        "project_name": "OrderProcessor",
+        "diagram_name": "OrderProcessor Composite Structure",
+        "nodes": ["OrderProcessor [structured]", "validator : Validator [1] @OrderProcessor", "pricer : PricingEngine [1] @OrderProcessor", "apiIn [port] @OrderProcessor", "dbOut [port] @OrderProcessor"],
+        "connectors": ["apiIn -- validator : request", "validator -- pricer : validated", "pricer -- dbOut : persist"],
+    }
+
+
+def get_communication_diagram_blueprint() -> Dict[str, Any]:
+    return {
+        "project_name": "CheckoutComm",
+        "diagram_name": "Checkout Communication",
+        "participants": ["Customer [actor]", "CheckoutUI", "OrderService", "PaymentGateway"],
+        "messages": [
+            "Customer -> CheckoutUI : 1: submitOrder()",
+            "CheckoutUI -> OrderService : 1.1: createOrder()",
+            "OrderService -> PaymentGateway : 1.2: authorize(amount)",
+        ],
+    }
+
+
+def get_interaction_overview_diagram_blueprint() -> Dict[str, Any]:
+    return {
+        "project_name": "CheckoutOverview",
+        "diagram_name": "Checkout Interaction Overview",
+        "nodes": ["Start [initial]", "sd Authenticate [ref]", "Authenticated? [decision]", "sd PlaceOrder [ref]", "End [final]"],
+        "flows": ["Start -> sd Authenticate", "sd Authenticate -> Authenticated?", "Authenticated? -> sd PlaceOrder [yes]", "Authenticated? -> End [no]", "sd PlaceOrder -> End"],
+    }
+
+
+def get_timing_diagram_blueprint() -> Dict[str, Any]:
+    return {
+        "project_name": "OrderTiming",
+        "diagram_name": "Order Lifecycle Timing",
+        "lifelines": [
+            "Order [state]: Draft, Pending, Paid, Shipped @ 0s=Draft, 10s=Pending, 25s=Paid, 60s=Shipped",
+            "Payment [state]: Idle, Authorizing, Captured @ 0s=Idle, 10s=Authorizing, 25s=Captured",
+        ],
+        "messages": ["submit()", "authorized()"],
+    }
+
+
+def get_profile_diagram_blueprint() -> Dict[str, Any]:
+    return {
+        "project_name": "CloudProfile",
+        "diagram_name": "Cloud Architecture Profile",
+        "nodes": [
+            "Class [metaclass]",
+            "Component [metaclass]",
+            "CloudProfile [profile]",
+            "Microservice [stereotype] @CloudProfile (replicas: int, tier: String)",
+            "AggregateRoot [stereotype] @CloudProfile (boundedContext: String)",
+        ],
+        "relations": ["Microservice ..> Component", "AggregateRoot ..> Class"],
+    }
+
+
+def get_dfd_blueprint() -> Dict[str, Any]:
+    return {
+        "project_name": "OrderDFD",
+        "diagram_name": "Order Processing (DFD Level 1)",
+        "nodes": [
+            "Customer [entity] (E1)",
+            "Payment Gateway [entity] (E2)",
+            "Receive Order [process] (1.0 | API)",
+            "Process Payment [process] (2.0 | Billing)",
+            "Orders DB [store] (1)",
+        ],
+        "flows": [
+            "Customer -> Receive Order : Order Request",
+            "Receive Order -> Orders DB : Save Order",
+            "Receive Order -> Process Payment : Validated Order",
+            "Process Payment <-> Payment Gateway : Charge / Receipt",
+            "Process Payment -> Customer : Confirmation",
+        ],
+    }
+
+
 def get_architecture_blueprint(diagram_type: str, domain: str = "enterprise") -> Dict[str, Any]:
-    """Retrieve the canonical golden specification blueprint for the requested diagram type."""
+    """Retrieve the canonical golden specification blueprint for any of the 16 System Design diagram types."""
     norm = (diagram_type or "class").strip().lower().replace("_", "").replace(" ", "").replace("-", "")
-    if "class" in norm:
+    if "object" in norm:
+        bp = get_object_diagram_blueprint()
+    elif "package" in norm:
+        bp = get_package_diagram_blueprint()
+    elif "composite" in norm:
+        bp = get_composite_structure_diagram_blueprint()
+    elif "comm" in norm:
+        bp = get_communication_diagram_blueprint()
+    elif "overview" in norm:
+        bp = get_interaction_overview_diagram_blueprint()
+    elif "timing" in norm:
+        bp = get_timing_diagram_blueprint()
+    elif "profile" in norm:
+        bp = get_profile_diagram_blueprint()
+    elif "dfd" in norm or "dataflow" in norm:
+        bp = get_dfd_blueprint()
+    elif "class" in norm:
         bp = get_class_diagram_blueprint()
     elif "activity" in norm:
         bp = get_activity_diagram_blueprint()

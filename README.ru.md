@@ -39,12 +39,13 @@
 
 ## Возможности
 
-- **Прямой рендер в Visual Paradigm (Live Sync)**: сервер передаёт JSON по локальному адресу `127.0.0.1:19842` (порт можно переопределить через `VP_MCP_PORT`) в небольшой Java 8 плагин (65 КБ JAR), который создаёт нативные модели и фигуры через VP OpenAPI — с родным `fitSize()`, 90° маршрутизацией стрелок, авто-раскладкой и расстановкой подписей.
+- **Прямой рендер в Visual Paradigm (Live Sync)**: сервер передаёт JSON по локальному адресу `127.0.0.1:19842` (порт можно переопределить через `VP_MCP_PORT`) в лёгкий Java 8 плагин (~120 КБ JAR), который создаёт нативные модели и фигуры через VP OpenAPI — с родным `fitSize()`, 90° маршрутизацией стрелок, авто-раскладкой и расстановкой подписей.
 - **Поддержка Visual Paradigm 14.x – 18.x+**: плагин собран под байткод Java 8 без привязки к конкретной версии VP или тяжёлым фреймворкам. Проверен на VP 16.2 и совместим с версиями 14–18+.
-- **8 типов диаграмм**: Class, ER (физическая схема БД), Use Case, State Machine, Activity (с дорожками), Deployment, Component (с нативными сокетами Required Interface `(` и Ball & Socket) и Sequence (с фрагментами `alt`/`opt`/`loop`/`par`).
+- **Полный набор System Design (16 нативных диаграмм + универсальный движок OpenAPI)**: все **14 официальных диаграмм UML 2.5**, **100% Conceptual/Logical/Physical ERD** (составные PK, views, индексы, триггеры, процедуры, последовательности, `ON DELETE`/`ON UPDATE`), **Data Flow Diagrams (DFD)**, а также доступ ко всем **1 318** типам моделей и **93** типам диаграмм VP через `vp_catalog` и `raw_elements`.
+- **1-в-1 оформление Visual Paradigm и живой патчинг**: нативные цвета, градиенты, толщина/пунктир рамок, шрифты, стереотипы, типизированные Tagged Values, видимость секций (compartments) и мгновенный `POST /patch` прямо на открытой диаграмме без перерисовки.
 - **Переключатель AI Vision в панели VP**: кнопка **Vision: OFF / ON** во вкладке `MCP` позволяет в один клик включать и выключать визуальную проверку. По умолчанию выключена (0 лишних токенов); при включении плагин выгружает диаграмму через нативный `exportDiagramAsImage` (не скриншот экрана) и прикрепляет сжатый PNG к ответу MCP, чтобы модель сама видела результат.
 - **Сохранение ручной раскладки и откат (`undo`)**: при обновлении существующей диаграммы плагин по умолчанию сохраняет твои ручные координаты фигур и точки изгиба стрелок (`preserve_layout=true`), а сервер хранит 10 последних снимков модели для отката через `patch_diagram(ops=[{"op": "undo"}])`.
-- **Экономный расход контекста**: всего 9 инструментов с полными `ToolAnnotations` и схемами параметров плюс компактный однострочный DSL — вся диаграмма собирается за один вызов, а не за 20–40 шагов.
+- **Экономный расход контекста**: всего **10** инструментов с полными `ToolAnnotations` и схемами параметров, ресурсы по требованию (`vp://dsl-guide`, `vp://styling-guide`) и компактный однострочный DSL (на 72–87% меньше токенов по сравнению с сырым JSON с координатами).
 - **Локальный сканер кода**: парсит Python, C# (.NET / EF Core), TypeScript/JavaScript, Prisma и SQL DDL локально на машине и сразу отправляет модель в Visual Paradigm, не загружая исходники в чат LLM.
 - **Двустороннее чтение из VP**: считывает уже открытые в Visual Paradigm диаграммы обратно в чат — с колонками таблиц, SQL-типами, ограничениями `PK`/`FK`/`UNIQUE`, атрибутами, методами и связями. Можно дорабатывать ручные диаграммы или генерировать по ним SQL-миграции и код.
 - **Граф проекта, трекер задач и память стиля**: хранит темпоральный граф сущностей, список сделанных/оставшихся задач, сохранённые решения и детектор ручных правок в VP в `.vp-mcp/architecture_graph.json`, а привычки оформления — в `~/.vp-mcp/style_profile.json`.
@@ -56,14 +57,22 @@
 
 | Диаграмма | `diagram_type` | Что поддерживается |
 | :--- | :--- | :--- |
-| Диаграмма классов | `class` | Вложенные пакеты, классы, абстрактные классы, интерфейсы, атрибуты, методы, Composition, Aggregation, Generalization, Realization, Dependency, Usage (`<<use>>`), Association, заметки |
-| ER-диаграмма (БД) | `erd` | `DBTable`, `DBColumn`, типы PostgreSQL и ANSI SQL с точностью (`numeric(15, 2)`), `PK`/`FK`/`UNIQUE`/`NOT NULL`, связи `1:1`, `1:N`, `N:1`, `M:N` |
+| Диаграмма классов | `class` | Вложенные пакеты, `Class`, `Interface`, `Enumeration` (литералы), `DataType`, `PrimitiveType`, `Signal`, `AssociationClass`, шаблоны `<T>`, модификаторы `static`/`readonly`/`derived`, все UML-связи + `<<import>>`/`<<merge>>` |
+| ER-диаграмма (БД) | `erd` | Концептуальная / логическая / физическая `DBTable`, составные PK, `DEFAULT`/`CHECK`/`IDENTITY`, `DBIndex`, `DBTrigger`, `DBView`, `Stored Procedures`, `DBSequence`, identifying/non-identifying FK, `ON DELETE`/`ON UPDATE` |
 | Диаграмма прецедентов | `use_case` | Акторы, System Boundary, прецеденты, Association, `<<Include>>`, `<<Extend>>` с именованными `extension points`, Generalization |
-| Диаграмма состояний | `state` | Initial, State (`entry` / `do` / `exit`), вложенные составные состояния, Final, переходы с условиями |
-| Диаграмма активности | `activity` | Дорожки (`ActivityPartition`), Initial, Action, Decision, Merge, Fork, Join, Final, FlowFinal, потоки с условиями |
-| Диаграмма развёртывания | `deployment` | Уровневые `Node`, `<<device>>`, вложенные `<<executionEnvironment>>`, артефакты `<<artifact>>`, каналы с протоколами, `<<deploy>>` |
-| Диаграмма компонентов | `component` | Вложенные пакеты и компоненты, стереотипы, порты, нативные интерфейсы Ball & Socket, Realization, Usage (`<<use>>`), Dependency, Association |
-| Диаграмма последовательности | `sequence` | Линии жизни акторов и объектов, нумерованные вызовы, пунктирные возвраты, самовызовы, блоки `alt` / `opt` / `loop` / `par` |
+| Диаграмма состояний | `state` | Все 14 типов UML 2.5: Initial, State (`entry`/`do`/`exit`), составные/Region, Choice, Junction, Fork, Join, Shallow/Deep History (`H`/`H*`), Entry/Exit Points, Submachine, Terminate, Final, `trigger [guard] / effect` |
+| Диаграмма активности | `activity` | Дорожки (`ActivityPartition`), Initial, Action, CallBehavior, SendSignal, AcceptEvent, Timer, Decision, Merge, Fork, Join, ObjectNode, DataStore, CentralBuffer, Final, FlowFinal |
+| Диаграмма развёртывания | `deployment` | Уровневые `Node`, `<<device>>`, `<<executionEnvironment>>`, `DeploymentSpecification`, артефакты `<<artifact>>` и `Component`, каналы с протоколами |
+| Диаграмма компонентов | `component` | Вложенные пакеты, компоненты, артефакты, стереотипы, порты, нативные интерфейсы Ball & Socket, Realization, Usage (`<<use>>`), Dependency, Association |
+| Диаграмма последовательности | `sequence` | Линии жизни акторов/объектов, Sync/Async/Return/Self/Create/Destroy вызовы, все 12 операторов `CombinedFragment` (`alt`, `opt`, `loop`, `par`, `break`, `critical`, `neg`, `assert`, `strict`, `seq`, `ignore`, `consider`) |
+| Диаграмма объектов | `object` | `InstanceSpecification` (`obj : Class`), слоты (`Slot`), связи `Link` |
+| Диаграмма пакетов | `package` | Вложенные `Package`, `Model`, `Subsystem`, `<<import>>`, `<<merge>>`, `<<access>>`, `Containment`, `Dependency` |
+| Композитная структура | `composite_structure` | `StructuredClass`, внутренние `Part` (с кратностью), `Port`, `Collaboration`, `CollaborationUse`, `Connector` |
+| Диаграмма коммуникации | `communication` | Участники (Lifeline/Actor), связи с нумерованными сообщениями (`1:`, `1.1:`, `2:`) |
+| Обзор взаимодействия | `interaction_overview` | Initial, Final, Decision, Merge, Fork, Join, `InteractionUse` (`ref`), `ControlFlow` |
+| Временная диаграмма | `timing` | `TimingFrame`, `StateLifeline` / `ValueLifeline`, `TimeUnit`, `StateCondition`, `TimeMessage` |
+| Диаграмма профилей | `profile` | `Profile`, `Stereotype` (с атрибутами), `<<metaclass>>`, `<<extend>>`, `Generalization` |
+| Диаграмма потоков (DFD) | `dfd` | Yourdon / Gane & Sarson: внешние сущности `DFExternalEntity`, нумерованные процессы `DFProcess` (с `location`), хранилища `DFDataStore`, одно- и двунаправленные `DFDataFlow` |
 
 ---
 

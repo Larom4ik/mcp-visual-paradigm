@@ -21,11 +21,18 @@ from core.sanitizer import (
 from core.state import ProjectState
 from exporters.layout_engine import (
     ActivityFlowLayout,
+    CommunicationLayout,
     ComponentArchitectureLayout,
+    CompositeStructureLayout,
     DeploymentTopologyLayout,
+    DFDLayeredLayout,
     ERDClusterLayout,
     HierarchicalClassLayout,
+    InteractionOverviewLayout,
     NodePlacement,
+    ObjectDiagramLayout,
+    PackageDiagramLayout,
+    ProfileDiagramLayout,
     StateMachineFlowLayout,
     UseCaseTierLayout,
 )
@@ -174,6 +181,10 @@ def build_native_render_payload(
                 "name": cls.name,
                 "element_type": cls.element_type,
                 "is_abstract": cls.is_abstract,
+                "is_leaf": getattr(cls, "is_leaf", False),
+                "is_active": getattr(cls, "is_active", False),
+                "literals": list(getattr(cls, "literals", [])),
+                "template_params": list(getattr(cls, "template_params", [])),
                 "package_id": cls.package_id or "",
                 "description": cls.description,
                 "attributes": [
@@ -182,6 +193,10 @@ def build_native_render_payload(
                         "type": a.type,
                         "visibility": a.visibility,
                         "multiplicity": a.multiplicity,
+                        "is_static": getattr(a, "is_static", False),
+                        "is_readonly": getattr(a, "is_readonly", False),
+                        "is_derived": getattr(a, "is_derived", False),
+                        "default_value": getattr(a, "default_value", ""),
                         "description": a.description,
                     }
                     for a in cls.attributes
@@ -190,7 +205,9 @@ def build_native_render_payload(
                     {
                         "name": m.name,
                         "return_type": m.return_type,
-                        "visibility": "public",
+                        "visibility": getattr(m, "visibility", "public"),
+                        "is_abstract": getattr(m, "is_abstract", False),
+                        "is_static": getattr(m, "is_static", False),
                         "description": m.description,
                         "params": [
                             {"name": p.name, "type": p.type, "direction": p.direction}
@@ -235,8 +252,10 @@ def build_native_render_payload(
             ),
         })
 
-    # 2. ER Diagram
-    if state.entities and (wanted is None or "erdiagram" in wanted or "erd" in wanted):
+    # 2. ER Diagram (Full Conceptual / Logical / Physical ERD)
+    if (state.entities or state.db_views or state.db_procedures or state.db_sequences) and (
+        wanted is None or "erdiagram" in wanted or "erd" in wanted
+    ):
         placements = ERDClusterLayout(start_x=60, start_y=60, gap_x=90, gap_y=110).layout(state)
         ent_list = []
         for eid, ent in state.entities.items():
@@ -256,11 +275,26 @@ def build_native_render_payload(
                     "is_fk": col.is_fk,
                     "is_nullable": col.is_nullable,
                     "is_unique": col.is_unique,
+                    "default_value": getattr(col, "default_value", ""),
+                    "check_constraint": getattr(col, "check_constraint", ""),
+                    "id_generator": getattr(col, "id_generator", ""),
                     "description": col.description,
                 })
             item = {
                 "id": eid,
                 "name": ent.name,
+                "schema_name": getattr(ent, "schema_name", ""),
+                "data_model": getattr(ent, "data_model", "physical"),
+                "ddl_clauses": getattr(ent, "ddl_clauses", ""),
+                "check_constraints": list(getattr(ent, "check_constraints", [])),
+                "indexes": [
+                    {"name": ix.name, "columns": list(ix.columns), "is_unique": ix.is_unique}
+                    for ix in getattr(ent, "indexes", [])
+                ],
+                "triggers": [
+                    {"name": tr.name, "timing": tr.timing, "events": tr.events, "statement": tr.statement}
+                    for tr in getattr(ent, "triggers", [])
+                ],
                 "description": ent.description,
                 "columns": cols_out,
             }
@@ -268,11 +302,42 @@ def build_native_render_payload(
             item.update(_node_meta(ent))
             ent_list.append(item)
 
+        views_out = []
+        for vid, v in state.db_views.items():
+            vcols = []
+            for vc in v.columns:
+                vp_int, vp_name, vp_len = sql_mapper._map_sql_type_to_vp(vc.type)
+                vcols.append({"name": vc.name, "type": vc.type, "type_name": vp_name, "length": vc.length or vp_len, "scale": vc.scale or 0})
+            vitem = {"id": vid, "name": v.name, "sql": v.sql, "columns": vcols, "description": v.description}
+            vitem.update(_bounds_dict(placements.get(vid)))
+            vitem.update(_node_meta(v))
+            views_out.append(vitem)
+
+        procs_out = []
+        for pid, p in state.db_procedures.items():
+            pitem = {"id": pid, "name": p.name, "kind": p.kind, "params": list(p.params), "return_type": p.return_type, "statement": p.statement, "description": p.description}
+            pitem.update(_bounds_dict(placements.get(pid)))
+            pitem.update(_node_meta(p))
+            procs_out.append(pitem)
+
+        seqs_out = []
+        for sid, s in state.db_sequences.items():
+            sitem = {"id": sid, "name": s.name, "start_with": s.start_with, "increment_by": s.increment_by, "min_value": s.min_value, "max_value": s.max_value, "description": s.description}
+            sitem.update(_bounds_dict(placements.get(sid)))
+            sitem.update(_node_meta(s))
+            seqs_out.append(sitem)
+
         rel_list = [
             {
                 "source_id": rel.source_id,
                 "target_id": rel.target_id,
                 "type": rel.type,
+                "name": rel.name,
+                "identifying": getattr(rel, "identifying", False),
+                "on_delete": getattr(rel, "on_delete", ""),
+                "on_update": getattr(rel, "on_update", ""),
+                "source_multiplicity": rel.source_multiplicity,
+                "target_multiplicity": rel.target_multiplicity,
                 "description": rel.description,
             }
             for rel in state.er_relations
@@ -284,9 +349,13 @@ def build_native_render_payload(
             "layout": layout,
             "connector_style": connector_style,
             "replace": replace,
+            "erd_options": dict(state.erd_options),
             "entities": ent_list,
+            "views": views_out,
+            "procedures": procs_out,
+            "sequences": seqs_out,
             "relations": rel_list,
-            "notes": _collect_notes(state, set(state.entities.keys()), placements),
+            "notes": _collect_notes(state, set(state.entities.keys()) | set(state.db_views.keys()), placements),
         })
 
     # 3. Use Case Diagram
@@ -373,6 +442,7 @@ def build_native_render_payload(
                 "target_id": tr.target_id,
                 "trigger": tr.trigger_event,
                 "guard": tr.guard_condition,
+                "effect": getattr(tr, "effect", ""),
             }
             for tr in state.transitions
         ]
@@ -447,6 +517,8 @@ def build_native_render_payload(
                 "name": node.name,
                 "node_type": node.node_type,
                 "parent_id": node.parent_node_id or "",
+                "deployment_location": getattr(node, "deployment_location", ""),
+                "execution_location": getattr(node, "execution_location", ""),
                 "description": node.description,
             }
             item.update(_bounds_dict(placements.get(nid)))
@@ -576,11 +648,219 @@ def build_native_render_payload(
             "messages": msgs_out,
         })
 
-    # Attach universal styles/raw elements to all populated diagrams
+    # 9. UML Object Diagram
+    if state.objects and (wanted is None or "objectdiagram" in wanted or "object" in wanted):
+        placements = ObjectDiagramLayout().layout(state)
+        objs_out = []
+        for oid, o in state.objects.items():
+            item = {"id": oid, "name": o.name, "classifier": o.classifier, "slots": list(o.slots), "description": o.description}
+            item.update(_bounds_dict(placements.get(oid)))
+            item.update(_node_meta(o))
+            objs_out.append(item)
+        links_out = [
+            {"source_id": r.source_id, "target_id": r.target_id, "name": r.name}
+            for r in state.relations
+            if r.source_id in state.objects and r.target_id in state.objects
+        ]
+        diagrams.append({
+            "type": "ObjectDiagram",
+            "name": state.diagram_names.get("ObjectDiagram", "Object Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "objects": objs_out,
+            "links": links_out,
+            "notes": _collect_notes(state, set(state.objects.keys()), placements),
+        })
+
+    # 10. UML Package Diagram
+    if state.package_nodes and (wanted is None or "packagediagram" in wanted or "package" in wanted):
+        placements = PackageDiagramLayout().layout(state)
+        pkgs_out = []
+        for pid, p in state.package_nodes.items():
+            item = {"id": pid, "name": p.name, "kind": p.kind, "parent_id": p.parent_id or "", "description": p.description}
+            item.update(_bounds_dict(placements.get(pid)))
+            item.update(_node_meta(p))
+            pkgs_out.append(item)
+        rels_out = [
+            {"source_id": r.source_id, "target_id": r.target_id, "type": r.type, "name": r.name}
+            for r in state.relations
+            if r.source_id in state.package_nodes and r.target_id in state.package_nodes
+        ]
+        diagrams.append({
+            "type": "PackageDiagram",
+            "name": state.diagram_names.get("PackageDiagram", "Package Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "packages": pkgs_out,
+            "relations": rels_out,
+            "notes": _collect_notes(state, set(state.package_nodes.keys()), placements),
+        })
+
+    # 11. UML Composite Structure Diagram
+    if state.composite_nodes and (wanted is None or "compositestructurediagram" in wanted or "composite" in wanted or "composite_structure" in wanted):
+        placements = CompositeStructureLayout().layout(state)
+        nodes_out = []
+        for nid, n in state.composite_nodes.items():
+            item = {
+                "id": nid, "name": n.name, "kind": n.kind,
+                "classifier": n.classifier, "multiplicity": n.multiplicity,
+                "parent_id": n.parent_id or "", "description": n.description,
+            }
+            item.update(_bounds_dict(placements.get(nid)))
+            item.update(_node_meta(n))
+            nodes_out.append(item)
+        conns_out = [
+            {"source_id": r.source_id, "target_id": r.target_id, "name": r.name, "type": r.type}
+            for r in state.relations
+            if r.source_id in state.composite_nodes and r.target_id in state.composite_nodes
+        ]
+        diagrams.append({
+            "type": "CompositeStructureDiagram",
+            "name": state.diagram_names.get("CompositeStructureDiagram", "Composite Structure Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "nodes": nodes_out,
+            "connectors": conns_out,
+            "notes": _collect_notes(state, set(state.composite_nodes.keys()), placements),
+        })
+
+    # 12. UML Communication Diagram
+    if state.comm_participants and (wanted is None or "communicationdiagram" in wanted or "communication" in wanted):
+        placements = CommunicationLayout().layout(state)
+        parts_out = []
+        for pid, p in state.comm_participants.items():
+            item = {"id": pid, "name": p.name, "kind": p.kind, "description": p.description}
+            item.update(_bounds_dict(placements.get(pid)))
+            item.update(_node_meta(p))
+            parts_out.append(item)
+        msgs_out = [
+            {"source_id": m.source_id, "target_id": m.target_id, "seq_no": m.seq_no, "label": m.label}
+            for m in state.comm_messages
+        ]
+        diagrams.append({
+            "type": "CommunicationDiagram",
+            "name": state.diagram_names.get("CommunicationDiagram", "Communication Diagram"),
+            "layout": layout,
+            "connector_style": "oblique",
+            "replace": replace,
+            "participants": parts_out,
+            "messages": msgs_out,
+            "notes": _collect_notes(state, set(state.comm_participants.keys()), placements),
+        })
+
+    # 13. UML Interaction Overview Diagram
+    if state.overview_nodes and (wanted is None or "interactionoverviewdiagram" in wanted or "interaction_overview" in wanted or "overview" in wanted):
+        placements = InteractionOverviewLayout().layout(state)
+        nodes_out = []
+        for nid, n in state.overview_nodes.items():
+            item = {"id": nid, "name": n.name, "kind": n.kind, "description": n.description}
+            item.update(_bounds_dict(placements.get(nid)))
+            item.update(_node_meta(n))
+            nodes_out.append(item)
+        flows_out = [
+            {"source_id": r.source_id, "target_id": r.target_id, "guard": r.guard_condition or r.name, "name": r.name}
+            for r in state.relations
+            if r.source_id in state.overview_nodes and r.target_id in state.overview_nodes
+        ]
+        diagrams.append({
+            "type": "InteractionOverviewDiagram",
+            "name": state.diagram_names.get("InteractionOverviewDiagram", "Interaction Overview Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "nodes": nodes_out,
+            "flows": flows_out,
+            "notes": _collect_notes(state, set(state.overview_nodes.keys()), placements),
+        })
+
+    # 14. UML Timing Diagram
+    if state.timing_lifelines and (wanted is None or "timingdiagram" in wanted or "timing" in wanted):
+        all_times: list[str] = []
+        lfs_out = []
+        for lid, lf in state.timing_lifelines.items():
+            for ev in lf.timeline:
+                t = str(ev.get("time", "")).strip()
+                if t and t not in all_times:
+                    all_times.append(t)
+            item = {"id": lid, "name": lf.name, "kind": lf.kind, "states": list(lf.states), "timeline": list(lf.timeline), "description": lf.description}
+            item.update(_node_meta(lf))
+            lfs_out.append(item)
+        diagrams.append({
+            "type": "TimingDiagram",
+            "name": state.diagram_names.get("TimingDiagram", "Timing Diagram"),
+            "frame_name": state.diagram_names.get("TimingDiagram", "Timing"),
+            "layout": "none",
+            "connector_style": connector_style,
+            "replace": replace,
+            "time_units": all_times,
+            "lifelines": lfs_out,
+            "messages": list(state.timing_messages),
+        })
+
+    # 15. UML Profile Diagram
+    if state.profile_nodes and (wanted is None or "profilediagram" in wanted or "profile" in wanted):
+        placements = ProfileDiagramLayout().layout(state)
+        nodes_out = []
+        for nid, n in state.profile_nodes.items():
+            item = {"id": nid, "name": n.name, "kind": n.kind, "attributes": list(n.attributes), "parent_id": n.parent_id or "", "description": n.description}
+            item.update(_bounds_dict(placements.get(nid)))
+            item.update(_node_meta(n))
+            nodes_out.append(item)
+        rels_out = [
+            {"source_id": r.source_id, "target_id": r.target_id, "type": r.type, "name": r.name}
+            for r in state.relations
+            if r.source_id in state.profile_nodes and r.target_id in state.profile_nodes
+        ]
+        diagrams.append({
+            "type": "ProfileDiagram",
+            "name": state.diagram_names.get("ProfileDiagram", "Profile Diagram"),
+            "layout": layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "nodes": nodes_out,
+            "relations": rels_out,
+            "notes": _collect_notes(state, set(state.profile_nodes.keys()), placements),
+        })
+
+    # 16. Data Flow Diagram (DFD)
+    if state.dfd_nodes and (wanted is None or "dataflowdiagram" in wanted or "dfd" in wanted or "data_flow" in wanted):
+        placements = DFDLayeredLayout().layout(state)
+        nodes_out = []
+        for nid, n in state.dfd_nodes.items():
+            item = {"id": nid, "name": n.name, "kind": n.kind, "df_id": n.df_id, "location": n.location, "description": n.description}
+            item.update(_bounds_dict(placements.get(nid)))
+            item.update(_node_meta(n))
+            nodes_out.append(item)
+        flows_out = [
+            {"source_id": r.source_id, "target_id": r.target_id, "name": r.name, "bidirectional": getattr(r, "bidirectional", False)}
+            for r in state.relations
+            if r.source_id in state.dfd_nodes and r.target_id in state.dfd_nodes
+        ]
+        diagrams.append({
+            "type": "DataFlowDiagram",
+            "name": state.diagram_names.get("DataFlowDiagram", "Data Flow Diagram"),
+            "layout": "route_only" if layout == "auto" else layout,
+            "connector_style": connector_style,
+            "replace": replace,
+            "nodes": nodes_out,
+            "flows": flows_out,
+            "notes": _collect_notes(state, set(state.dfd_nodes.keys()), placements),
+        })
+
+    # Attach universal styles, constraints, and raw elements to all populated diagrams
     emitted_types = set()
+    all_constraints_out = [
+        {"id": c.id, "name": c.name, "expression": c.expression, "target_ids": list(c.target_ids)}
+        for c in state.constraints.values()
+    ]
     for d in diagrams:
         dt = d["type"]
         emitted_types.add(dt)
+        if all_constraints_out and "constraints" not in d:
+            d["constraints"] = all_constraints_out
         _attach_diagram_extras(d, state, dt)
 
     # 9. Any standalone universal/raw diagrams (any of the 89 VP IDiagramTypeConstants)

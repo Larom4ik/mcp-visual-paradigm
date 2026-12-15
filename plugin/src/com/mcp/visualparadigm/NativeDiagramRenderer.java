@@ -520,6 +520,22 @@ public final class NativeDiagramRenderer {
         } else if ("SequenceDiagram".equalsIgnoreCase(dType) || "InteractionDiagram".equalsIgnoreCase(dType)) {
             renderSequenceDiagram(dm, diagram, spec);
             hasContainerNesting = true; // Sequence diagrams manage their own vertical timeline layout
+        } else if ("ObjectDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = SystemDesignRenderer.renderObjectDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle, warnings);
+        } else if ("PackageDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = SystemDesignRenderer.renderPackageDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle, warnings);
+        } else if ("CompositeStructureDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = SystemDesignRenderer.renderCompositeStructureDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle, warnings);
+        } else if ("CommunicationDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = SystemDesignRenderer.renderCommunicationDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle, warnings);
+        } else if ("InteractionOverviewDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = SystemDesignRenderer.renderInteractionOverviewDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle, warnings);
+        } else if ("TimingDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = SystemDesignRenderer.renderTimingDiagram(dm, diagram, spec, modelById, shapeById, warnings);
+        } else if ("ProfileDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = SystemDesignRenderer.renderProfileDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle, warnings);
+        } else if ("DataFlowDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = SystemDesignRenderer.renderDataFlowDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle, warnings);
         }
 
         // Render universal raw VP elements/connectors (any of the 1,318 openapi.jar types)
@@ -527,8 +543,9 @@ public final class NativeDiagramRenderer {
                 dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle, warnings
         );
 
-        // Render universal Notes and Anchor links
+        // Render universal Notes, Constraints, and Anchor links
         renderNotes(dm, diagram, spec, modelById, shapeById);
+        SystemDesignRenderer.renderConstraints(dm, diagram, spec, modelById, shapeById);
 
         // Apply universal 1-to-1 styles, stereotypes, tagged values, and vp_properties
         applyUniversalSpecMetadata(diagram, spec, modelById, shapeById, warnings);
@@ -569,8 +586,9 @@ public final class NativeDiagramRenderer {
         }
 
         String[] itemLists = new String[] {
-                "packages", "classes", "entities", "actors", "use_cases", "states",
-                "partitions", "nodes", "artifacts", "components", "interfaces", "ports", "notes"
+                "packages", "classes", "entities", "views", "procedures", "sequences",
+                "actors", "use_cases", "states", "partitions", "nodes", "artifacts",
+                "components", "interfaces", "ports", "objects", "participants", "lifelines", "notes"
         };
         for (String listKey : itemLists) {
             List<Map<String, Object>> items = SimpleJson.listOfMaps(spec, listKey);
@@ -916,8 +934,41 @@ public final class NativeDiagramRenderer {
             IClass cls = factory.createClass();
             cls.setName(name);
             cls.setAbstract(isAbstract);
+            if (SimpleJson.bool(c, "is_leaf", false)) {
+                try { cls.setLeaf(true); } catch (Throwable ignored) {}
+            }
+            if (SimpleJson.bool(c, "is_active", false)) {
+                try { cls.setActive(true); } catch (Throwable ignored) {}
+            }
             if ("Interface".equalsIgnoreCase(elemType)) {
                 cls.addStereotype("Interface");
+            } else if ("Enumeration".equalsIgnoreCase(elemType)) {
+                cls.addStereotype("enumeration");
+                for (String lit : SimpleJson.listOfStrings(c, "literals")) {
+                    if (lit != null && !lit.trim().isEmpty()) {
+                        try {
+                            com.vp.plugin.model.IEnumerationLiteral el = cls.createEnumerationLiteral();
+                            el.setName(lit.trim());
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            } else if ("DataType".equalsIgnoreCase(elemType)) {
+                cls.addStereotype("datatype");
+            } else if ("PrimitiveType".equalsIgnoreCase(elemType)) {
+                cls.addStereotype("primitive");
+            } else if ("Signal".equalsIgnoreCase(elemType)) {
+                cls.addStereotype("signal");
+            } else if ("AssociationClass".equalsIgnoreCase(elemType)) {
+                cls.addStereotype("associationClass");
+            }
+            for (String tp : SimpleJson.listOfStrings(c, "template_params")) {
+                if (tp != null && !tp.trim().isEmpty()) {
+                    try {
+                        com.vp.plugin.model.ITemplateParameter param = factory.createTemplateParameter();
+                        param.setName(tp.trim());
+                        cls.addTemplateParameter(param);
+                    } catch (Throwable ignored) {}
+                }
             }
             setDoc(cls, SimpleJson.str(c, "description", ""));
 
@@ -936,6 +987,19 @@ public final class NativeDiagramRenderer {
                 if (!mult.isEmpty()) {
                     try { attr.setMultiplicity(mult); } catch (Throwable ignored) {}
                 }
+                if (SimpleJson.bool(a, "is_static", false)) {
+                    try { attr.setScope("classifier"); } catch (Throwable ignored) {}
+                }
+                if (SimpleJson.bool(a, "is_readonly", false)) {
+                    try { attr.setReadOnly(true); } catch (Throwable ignored) {}
+                }
+                if (SimpleJson.bool(a, "is_derived", false)) {
+                    try { attr.setDerived(true); } catch (Throwable ignored) {}
+                }
+                String defVal = SimpleJson.str(a, "default_value", "");
+                if (!defVal.isEmpty()) {
+                    try { attr.setInitialValue(defVal); } catch (Throwable ignored) {}
+                }
                 setDoc(attr, SimpleJson.str(a, "description", ""));
             }
 
@@ -946,6 +1010,12 @@ public final class NativeDiagramRenderer {
                 op.setVisibility(SimpleJson.str(m, "visibility", "public"));
                 String ret = SimpleJson.str(m, "return_type", "void");
                 if (!ret.isEmpty()) op.setReturnType(ret);
+                if (SimpleJson.bool(m, "is_abstract", false)) {
+                    try { op.setAbstract(true); } catch (Throwable ignored) {}
+                }
+                if (SimpleJson.bool(m, "is_static", false)) {
+                    try { op.setScope("classifier"); } catch (Throwable ignored) {}
+                }
                 setDoc(op, SimpleJson.str(m, "description", ""));
 
                 for (Map<String, Object> pm : SimpleJson.listOfMaps(m, "params")) {
@@ -1009,14 +1079,27 @@ public final class NativeDiagramRenderer {
                 IDiagramElement conn = dm.createConnector(diagram, relModel, tgtS, srcS, null);
                 styleConnector(conn, connStyle, "", false);
                 continue;
-            } else if ("Usage".equalsIgnoreCase(rType)) {
-                IUsage usage = factory.createUsage();
-                usage.setFrom(srcM);
-                usage.setTo(tgtM);
-                if (!rName.isEmpty()) usage.setName(rName);
-                relModel = usage;
-                IDiagramElement conn = dm.createConnector(diagram, relModel, srcS, tgtS, null);
-                styleConnector(conn, connStyle, rName.isEmpty() ? "<<use>>" : rName, false);
+            } else if ("Usage".equalsIgnoreCase(rType) || "PackageImport".equalsIgnoreCase(rType)
+                    || "PackageMerge".equalsIgnoreCase(rType) || "ElementImport".equalsIgnoreCase(rType)) {
+                if ("Usage".equalsIgnoreCase(rType)) {
+                    IUsage usage = factory.createUsage();
+                    usage.setFrom(srcM);
+                    usage.setTo(tgtM);
+                    if (!rName.isEmpty()) usage.setName(rName);
+                    relModel = usage;
+                    IDiagramElement conn = dm.createConnector(diagram, relModel, srcS, tgtS, null);
+                    styleConnector(conn, connStyle, rName.isEmpty() ? "<<use>>" : rName, false);
+                } else {
+                    IDependency dep = factory.createDependency();
+                    dep.setFrom(srcM);
+                    dep.setTo(tgtM);
+                    String stereo = "PackageImport".equalsIgnoreCase(rType) ? "import"
+                            : ("PackageMerge".equalsIgnoreCase(rType) ? "merge" : "access");
+                    UniversalModelEngine.addStereotypeSafe(dep, stereo);
+                    if (!rName.isEmpty()) dep.setName(rName);
+                    IDiagramElement conn = dm.createConnector(diagram, dep, srcS, tgtS, null);
+                    styleConnector(conn, connStyle, rName.isEmpty() ? ("<<" + stereo + ">>") : rName, false);
+                }
                 continue;
             } else if ("Dependency".equalsIgnoreCase(rType)) {
                 IDependency dep = factory.createDependency();
@@ -1068,11 +1151,34 @@ public final class NativeDiagramRenderer {
     ) {
         IModelElementFactory factory = IModelElementFactory.instance();
         List<Map<String, Object>> entities = SimpleJson.listOfMaps(spec, "entities");
+        List<Map<String, Object>> views = SimpleJson.listOfMaps(spec, "views");
+        List<Map<String, Object>> procedures = SimpleJson.listOfMaps(spec, "procedures");
+        List<Map<String, Object>> sequences = SimpleJson.listOfMaps(spec, "sequences");
         List<Map<String, Object>> relations = SimpleJson.listOfMaps(spec, "relations");
+
+        // Apply ERD diagram display options (Conceptual / Logical / Physical, column types, FK names, triggers, procs)
+        Map<String, Object> erdOpts = SimpleJson.map(spec, "erd_options");
+        if (erdOpts != null && diagram instanceof com.vp.plugin.diagram.IERDiagramUIModel) {
+            com.vp.plugin.diagram.IERDiagramUIModel erdUi = (com.vp.plugin.diagram.IERDiagramUIModel) diagram;
+            try {
+                if (erdOpts.containsKey("data_model")) {
+                    String dmStr = SimpleJson.str(erdOpts, "data_model", "physical").toLowerCase();
+                    int dmVal = "conceptual".equals(dmStr) ? 0 : ("logical".equals(dmStr) ? 1 : 2);
+                    erdUi.setDataModel(dmVal);
+                }
+                if (erdOpts.containsKey("show_column_types")) erdUi.setShowColumnTypes(SimpleJson.bool(erdOpts, "show_column_types", true));
+                if (erdOpts.containsKey("show_foreign_key_names")) erdUi.setShowForeignKeyNames(SimpleJson.bool(erdOpts, "show_foreign_key_names", false));
+                if (erdOpts.containsKey("show_extra_column_properties")) erdUi.setShowExtraColumnProperties(SimpleJson.bool(erdOpts, "show_extra_column_properties", true));
+                if (erdOpts.containsKey("show_schema_name")) erdUi.setShowSchemaName(SimpleJson.bool(erdOpts, "show_schema_name", true));
+                if (erdOpts.containsKey("show_triggers")) erdUi.setShowTriggers(SimpleJson.bool(erdOpts, "show_triggers", true));
+                if (erdOpts.containsKey("show_stored_procedures")) erdUi.setShowStoredProcedures(SimpleJson.bool(erdOpts, "show_stored_procedures", true));
+            } catch (Throwable ignored) {}
+        }
 
         Map<String, IDBTable> tableById = new LinkedHashMap<String, IDBTable>();
         Map<String, List<IDBColumn>> colsByTableId = new LinkedHashMap<String, List<IDBColumn>>();
         Map<String, List<Map<String, Object>>> colSpecsByTableId = new LinkedHashMap<String, List<Map<String, Object>>>();
+        List<Map<String, Object>> allTriggers = new ArrayList<Map<String, Object>>();
 
         for (Map<String, Object> e : entities) {
             String id = SimpleJson.str(e, "id", SimpleJson.str(e, "name", ""));
@@ -1080,14 +1186,24 @@ public final class NativeDiagramRenderer {
 
             IDBTable table = factory.createDBTable();
             table.setName(name);
+            String dmStr = SimpleJson.str(e, "data_model", "").toLowerCase();
+            if ("conceptual".equals(dmStr)) table.setDataModel(IDBTable.DATA_MODEL_CONCEPTUAL);
+            else if ("logical".equals(dmStr)) table.setDataModel(IDBTable.DATA_MODEL_LOGICAL);
+            else if ("physical".equals(dmStr)) table.setDataModel(IDBTable.DATA_MODEL_PHYSICAL);
+            String ddlClauses = SimpleJson.str(e, "ddl_clauses", "");
+            if (!ddlClauses.isEmpty()) {
+                try { table.setDDLClauses(ddlClauses); } catch (Throwable ignored) {}
+            }
             setDoc(table, SimpleJson.str(e, "description", ""));
 
             List<IDBColumn> createdCols = new ArrayList<IDBColumn>();
+            Map<String, IDBColumn> colByName = new LinkedHashMap<String, IDBColumn>();
             List<Map<String, Object>> colSpecs = SimpleJson.listOfMaps(e, "columns");
 
             for (Map<String, Object> c : colSpecs) {
                 IDBColumn col = table.createDBColumn();
-                col.setName(SimpleJson.str(c, "name", "col"));
+                String cname = SimpleJson.str(c, "name", "col");
+                col.setName(cname);
                 String typeName = SimpleJson.str(c, "type_name", SimpleJson.str(c, "type", "varchar"));
                 int vpTypeInt = SimpleJson.num(c, "vp_type", 27);
                 int length = SimpleJson.num(c, "length", 0);
@@ -1112,8 +1228,52 @@ public final class NativeDiagramRenderer {
                 col.setPrimaryKey(isPk);
                 col.setNullable(isNullable);
                 col.setUnique(isUnique);
+                String defVal = SimpleJson.str(c, "default_value", "");
+                if (!defVal.isEmpty()) {
+                    try { col.setDefaultValue(defVal); } catch (Throwable ignored) {}
+                }
+                String chk = SimpleJson.str(c, "check_constraint", "");
+                if (!chk.isEmpty()) {
+                    try { col.setCheckConstraint(chk); } catch (Throwable ignored) {}
+                }
+                String idGen = SimpleJson.str(c, "id_generator", "");
+                if (!idGen.isEmpty()) {
+                    try { col.setIdGenerator(idGen); } catch (Throwable ignored) {}
+                }
                 setDoc(col, SimpleJson.str(c, "description", ""));
                 createdCols.add(col);
+                colByName.put(cname.toLowerCase(), col);
+            }
+
+            // Table-level Indexes
+            for (Map<String, Object> idxSpec : SimpleJson.listOfMaps(e, "indexes")) {
+                try {
+                    com.vp.plugin.model.IDBIndex idx = table.createDBIndex();
+                    idx.setName(SimpleJson.str(idxSpec, "name", "idx_" + name));
+                    idx.setUnique(SimpleJson.bool(idxSpec, "is_unique", false));
+                    for (String ic : SimpleJson.listOfStrings(idxSpec, "columns")) {
+                        IDBColumn matched = colByName.get(ic.trim().toLowerCase());
+                        if (matched != null) idx.addColumn(matched);
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            // Table-level CHECK constraints
+            for (String chkExpr : SimpleJson.listOfStrings(e, "check_constraints")) {
+                if (chkExpr == null || chkExpr.trim().isEmpty()) continue;
+                try {
+                    com.vp.plugin.model.IDBCheckConstraint cc = factory.createDBCheckConstraint();
+                    cc.setName("chk_" + name);
+                    cc.setCheckConstraint(chkExpr.trim());
+                    table.addConstraint(cc);
+                } catch (Throwable ignored) {}
+            }
+
+            // Collect triggers attached to this table
+            for (Map<String, Object> tr : SimpleJson.listOfMaps(e, "triggers")) {
+                Map<String, Object> copy = new LinkedHashMap<String, Object>(tr);
+                copy.put("table_name", name);
+                allTriggers.add(copy);
             }
 
             tableById.put(id, table);
@@ -1125,6 +1285,101 @@ public final class NativeDiagramRenderer {
             applyHintBounds(shape, e, 60, 60, 240, 140);
             fitLeafShape(shape);
             shapeById.put(id, shape);
+        }
+
+        // Database Views (IDBView)
+        for (Map<String, Object> v : views) {
+            String id = SimpleJson.str(v, "id", SimpleJson.str(v, "name", ""));
+            String vName = SimpleJson.str(v, "name", "view");
+            com.vp.plugin.model.IDBView view = factory.createDBView();
+            view.setName(vName);
+            String sql = SimpleJson.str(v, "sql", "");
+            if (!sql.isEmpty()) {
+                try {
+                    UniversalModelEngine.invokeFlexibleSetter(view, "setCustomizedCreateStatement", Boolean.TRUE);
+                    UniversalModelEngine.invokeFlexibleSetter(view, "setCreateStatement", sql);
+                } catch (Throwable ignored) {}
+            }
+            for (Map<String, Object> vc : SimpleJson.listOfMaps(v, "columns")) {
+                IDBColumn col = view.createDBColumn();
+                col.setName(SimpleJson.str(vc, "name", "col"));
+                String tn = SimpleJson.str(vc, "type_name", SimpleJson.str(vc, "type", "varchar"));
+                try { col.setType(tn, SimpleJson.num(vc, "length", 0), SimpleJson.num(vc, "scale", 0)); } catch (Throwable ignored) {}
+            }
+            setDoc(view, SimpleJson.str(v, "description", ""));
+            modelById.put(id, view);
+            IShapeUIModel vShape = (IShapeUIModel) dm.createDiagramElement(diagram, view);
+            applyHintBounds(vShape, v, 80, 420, 230, 100);
+            fitLeafShape(vShape);
+            shapeById.put(id, vShape);
+        }
+
+        // Database Triggers container (IDBTriggerContainer + IDBTrigger)
+        if (!allTriggers.isEmpty()) {
+            try {
+                com.vp.plugin.model.IDBTriggerContainer tc = factory.createDBTriggerContainer();
+                tc.setName("Triggers");
+                for (Map<String, Object> tr : allTriggers) {
+                    com.vp.plugin.model.IDBTrigger dbt = tc.createDBTrigger();
+                    String tName = SimpleJson.str(tr, "name", "trg");
+                    String timing = SimpleJson.str(tr, "timing", "AFTER");
+                    String events = SimpleJson.str(tr, "events", "INSERT");
+                    String tbl = SimpleJson.str(tr, "table_name", "");
+                    String stmt = SimpleJson.str(tr, "statement", "");
+                    dbt.setName(tName);
+                    if (stmt.isEmpty()) {
+                        stmt = "CREATE TRIGGER " + tName + " " + timing + " " + events + (tbl.isEmpty() ? "" : (" ON " + tbl));
+                    }
+                    dbt.setCreateStatement(stmt);
+                }
+                IShapeUIModel tcShape = (IShapeUIModel) dm.createDiagramElement(diagram, tc);
+                tcShape.setBounds(60, 560, 240, Math.max(80, 45 + allTriggers.size() * 22));
+                fitLeafShape(tcShape);
+            } catch (Throwable ignored) {}
+        }
+
+        // Stored Procedures / Functions (IProcedureContainer + IProcedure)
+        if (!procedures.isEmpty()) {
+            try {
+                com.vp.plugin.model.IProcedureContainer pc = factory.createProcedureContainer();
+                pc.setName("Stored Procedures");
+                for (Map<String, Object> p : procedures) {
+                    com.vp.plugin.model.IProcedure proc = pc.createProcedure();
+                    String pName = SimpleJson.str(p, "name", "sp_proc");
+                    proc.setName(pName);
+                    String stmt = SimpleJson.str(p, "statement", "");
+                    if (!stmt.isEmpty()) proc.setCreateStatement(stmt);
+                    for (String paramStr : SimpleJson.listOfStrings(p, "params")) {
+                        if (paramStr == null || paramStr.trim().isEmpty()) continue;
+                        com.vp.plugin.model.IProcedureParameter pp = proc.createProcedureParameter();
+                        pp.setName(paramStr.trim());
+                    }
+                }
+                Map<String, Object> firstP = procedures.get(0);
+                IShapeUIModel pcShape = (IShapeUIModel) dm.createDiagramElement(diagram, pc);
+                applyHintBounds(pcShape, firstP, 340, 420, 240, Math.max(80, 45 + procedures.size() * 24));
+                fitLeafShape(pcShape);
+            } catch (Throwable ignored) {}
+        }
+
+        // Database Sequences (IDBSequence)
+        for (Map<String, Object> sq : sequences) {
+            try {
+                String id = SimpleJson.str(sq, "id", SimpleJson.str(sq, "name", ""));
+                com.vp.plugin.model.IDBSequence seq = factory.createDBSequence();
+                seq.setName(SimpleJson.str(sq, "name", "seq_id"));
+                seq.setStartWith(SimpleJson.str(sq, "start_with", "1"));
+                seq.setIncrementBy(SimpleJson.str(sq, "increment_by", "1"));
+                String minV = SimpleJson.str(sq, "min_value", "");
+                String maxV = SimpleJson.str(sq, "max_value", "");
+                if (!minV.isEmpty()) seq.setMinValue(minV);
+                if (!maxV.isEmpty()) seq.setMaxValue(maxV);
+                modelById.put(id, seq);
+                IShapeUIModel sShape = (IShapeUIModel) dm.createDiagramElement(diagram, seq);
+                applyHintBounds(sShape, sq, 620, 420, 190, 68);
+                fitLeafShape(sShape);
+                shapeById.put(id, sShape);
+            } catch (Throwable ignored) {}
         }
 
         // Foreign Key relationships (track bound FKs and strip any VP auto-generated duplicate columns)
@@ -1177,7 +1432,7 @@ public final class NativeDiagramRenderer {
                     colSpecsByTableId.get(childId),
                     usedFkCols
             );
-            boolean identifying = (childFk != null && childFk.isPrimaryKey());
+            boolean identifying = SimpleJson.bool(r, "identifying", false) || (childFk != null && childFk.isPrimaryKey());
 
             // Snapshot child columns before creating FK so any VP auto-generated duplicate column can be removed
             java.util.Set<IDBColumn> existingChildCols = new java.util.HashSet<IDBColumn>();
@@ -1189,10 +1444,19 @@ public final class NativeDiagramRenderer {
             IDBForeignKey fk = factory.createDBForeignKey();
             fk.setFrom(parentT);
             fk.setTo(childT);
-            fk.setFromMultiplicity(fromMult);
-            fk.setToMultiplicity(toMult);
+            fk.setFromMultiplicity(SimpleJson.str(r, "source_multiplicity", fromMult));
+            fk.setToMultiplicity(SimpleJson.str(r, "target_multiplicity", toMult));
             fk.setIdentifying(identifying);
-            fk.setName("");
+            String fkLabel = SimpleJson.str(r, "name", "");
+            fk.setName(fkLabel);
+            String onDel = SimpleJson.str(r, "on_delete", "");
+            if (!onDel.isEmpty()) {
+                try { fk.setOnDelete(onDel); } catch (Throwable ignored) {}
+            }
+            String onUpd = SimpleJson.str(r, "on_update", "");
+            if (!onUpd.isEmpty()) {
+                try { fk.setOnUpdate(onUpd); } catch (Throwable ignored) {}
+            }
             setDoc(fk, SimpleJson.str(r, "description", ""));
 
             if (childFk != null && parentPk != null) {
@@ -1206,7 +1470,7 @@ public final class NativeDiagramRenderer {
             }
 
             IDiagramElement conn = dm.createConnector(diagram, fk, parentS, childS, null);
-            styleConnector(conn, connStyle, "", false);
+            styleConnector(conn, connStyle, fkLabel, false);
 
             // Remove any duplicate auto-generated FK columns VP appended when we already bound childFk
             if (childFk != null) {
@@ -1471,6 +1735,18 @@ public final class NativeDiagramRenderer {
                 IFinalState2 fin = factory.createFinalState2();
                 fin.setName(name);
                 model = fin;
+            } else if ("Choice".equalsIgnoreCase(stType) || "Junction".equalsIgnoreCase(stType)
+                    || "Fork".equalsIgnoreCase(stType) || "Join".equalsIgnoreCase(stType)
+                    || "ShallowHistory".equalsIgnoreCase(stType) || "DeepHistory".equalsIgnoreCase(stType)
+                    || "EntryPoint".equalsIgnoreCase(stType) || "ExitPoint".equalsIgnoreCase(stType)
+                    || "Terminate".equalsIgnoreCase(stType) || "Region".equalsIgnoreCase(stType)
+                    || "Submachine".equalsIgnoreCase(stType)) {
+                String vpType = "Submachine".equalsIgnoreCase(stType) ? "SubmachineState2" : stType;
+                model = UniversalModelEngine.createModelElement(vpType, null);
+                if (model == null) {
+                    model = factory.createState2();
+                }
+                model.setName(name);
             } else {
                 IState2 st = factory.createState2();
                 st.setName(name);
@@ -1514,7 +1790,7 @@ public final class NativeDiagramRenderer {
         for (Map<String, Object> s : states) {
             String id = SimpleJson.str(s, "id", SimpleJson.str(s, "name", ""));
             String stType = SimpleJson.str(s, "type", "State");
-            boolean isLeafText = !"Initial".equalsIgnoreCase(stType) && !"Final".equalsIgnoreCase(stType);
+            boolean isLeafText = "State".equalsIgnoreCase(stType) || "Submachine".equalsIgnoreCase(stType);
             boolean isParent = false;
             for (Map<String, Object> other : states) {
                 if (id.equals(SimpleJson.str(other, "parent_id", "")) && !id.equals(SimpleJson.str(other, "id", SimpleJson.str(other, "name", "")))) {
@@ -1552,6 +1828,7 @@ public final class NativeDiagramRenderer {
             String tgtId = SimpleJson.str(tr, "target_id", "");
             String trigger = SimpleJson.str(tr, "trigger", "");
             String guard = SimpleJson.str(tr, "guard", "");
+            String effect = SimpleJson.str(tr, "effect", "");
 
             IModelElement srcM = modelById.get(srcId);
             IModelElement tgtM = modelById.get(tgtId);
@@ -1571,6 +1848,14 @@ public final class NativeDiagramRenderer {
                     IConstraintElement c = factory.createConstraintElement();
                     c.setName(guard.replace("[", "").replace("]", "").trim());
                     t.setGuard(c);
+                } catch (Throwable ignored) {}
+            }
+            if (!effect.isEmpty()) {
+                label = label.isEmpty() ? ("/ " + effect) : (label + " / " + effect);
+                try {
+                    IActivity effAct = factory.createActivity();
+                    effAct.setName(effect);
+                    t.setEffect(effAct);
                 } catch (Throwable ignored) {}
             }
             if (!label.isEmpty()) {
@@ -1681,6 +1966,21 @@ public final class NativeDiagramRenderer {
                 m.setName(name);
                 model = m;
                 defW = 90; defH = 10;
+            } else if ("CallBehavior".equalsIgnoreCase(nType) || "SendSignal".equalsIgnoreCase(nType)
+                    || "AcceptEvent".equalsIgnoreCase(nType) || "AcceptTimeEvent".equalsIgnoreCase(nType)
+                    || "ObjectNode".equalsIgnoreCase(nType) || "DataStore".equalsIgnoreCase(nType)
+                    || "CentralBuffer".equalsIgnoreCase(nType)) {
+                String vpActType = "CallBehavior".equalsIgnoreCase(nType) ? "CallBehaviorAction"
+                        : ("SendSignal".equalsIgnoreCase(nType) ? "SendSignalAction"
+                        : ("AcceptEvent".equalsIgnoreCase(nType) ? "AcceptEventAction"
+                        : ("AcceptTimeEvent".equalsIgnoreCase(nType) ? "AcceptTimeEventAction"
+                        : ("DataStore".equalsIgnoreCase(nType) ? "DataStoreNode"
+                        : ("CentralBuffer".equalsIgnoreCase(nType) ? "CentralBufferNode" : "ObjectNode")))));
+                model = UniversalModelEngine.createModelElement(vpActType, null);
+                if (model == null) model = factory.createActivityAction();
+                model.setName(name);
+                fitText = !"AcceptTimeEvent".equalsIgnoreCase(nType);
+                if ("AcceptTimeEvent".equalsIgnoreCase(nType)) { defW = 36; defH = 44; }
             } else {
                 IActivityAction m = factory.createActivityAction();
                 m.setName(name);
@@ -1763,18 +2063,34 @@ public final class NativeDiagramRenderer {
         List<Map<String, Object>> artifacts = SimpleJson.listOfMaps(spec, "artifacts");
         List<Map<String, Object>> relations = SimpleJson.listOfMaps(spec, "relations");
 
-        Map<String, INode> nodeModels = new LinkedHashMap<String, INode>();
+        Map<String, IModelElement> nodeModels = new LinkedHashMap<String, IModelElement>();
         for (Map<String, Object> n : nodes) {
             String id = SimpleJson.str(n, "id", SimpleJson.str(n, "name", ""));
             String name = SimpleJson.str(n, "name", "Node");
             String nType = SimpleJson.str(n, "node_type", "Node");
 
-            INode node = factory.createNode();
-            node.setName(name);
-            if ("Device".equalsIgnoreCase(nType)) {
-                node.addStereotype("device");
-            } else if ("ExecutionEnvironment".equalsIgnoreCase(nType)) {
-                node.addStereotype("executionEnvironment");
+            IModelElement node;
+            if ("DeploymentSpecification".equalsIgnoreCase(nType)) {
+                com.vp.plugin.model.IDeploymentSpecification ds = factory.createDeploymentSpecification();
+                ds.setName(name);
+                String depLoc = SimpleJson.str(n, "deployment_location", "");
+                String execLoc = SimpleJson.str(n, "execution_location", "");
+                if (!depLoc.isEmpty()) ds.setDeploymentLocation(depLoc);
+                if (!execLoc.isEmpty()) ds.setExecutionLocation(execLoc);
+                node = ds;
+            } else if ("Component".equalsIgnoreCase(nType)) {
+                IComponent comp = factory.createComponent();
+                comp.setName(name);
+                node = comp;
+            } else {
+                INode nNode = factory.createNode();
+                nNode.setName(name);
+                if ("Device".equalsIgnoreCase(nType)) {
+                    nNode.addStereotype("device");
+                } else if ("ExecutionEnvironment".equalsIgnoreCase(nType)) {
+                    nNode.addStereotype("executionEnvironment");
+                }
+                node = nNode;
             }
             setDoc(node, SimpleJson.str(n, "description", ""));
             nodeModels.put(id, node);
@@ -2195,6 +2511,13 @@ public final class NativeDiagramRenderer {
                 try { msg.setActionType(factory.createActionTypeReturn()); } catch (Throwable ignored) {}
             } else if ("Create".equalsIgnoreCase(kind)) {
                 try { msg.setActionType(factory.createActionTypeCreate()); } catch (Throwable ignored) {}
+            } else if ("Destroy".equalsIgnoreCase(kind)) {
+                try { msg.setActionType(factory.createActionTypeDestroy()); } catch (Throwable ignored) {}
+            } else if ("Async".equalsIgnoreCase(kind)) {
+                try {
+                    msg.setActionType(factory.createActionTypeSend());
+                    msg.setAsynchronous(true);
+                } catch (Throwable ignored) {}
             } else if ("Self".equalsIgnoreCase(kind) || srcId.equals(tgtId)) {
                 try { msg.setType(IMessage.TYPE_SELF_MESSAGE); } catch (Throwable ignored) {}
             } else {

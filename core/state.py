@@ -10,17 +10,30 @@ from core.models import (
     ArtifactNode,
     BaseNode,
     ClassNode,
+    CommunicationMessageModel,
+    CommunicationParticipant,
     ComponentNode,
+    CompositeNode,
+    ConstraintNode,
+    DBProcedureNode,
+    DBSequenceNode,
+    DBViewNode,
     DeployNode,
+    DFDElementNode,
     EntityNode,
+    InteractionOverviewNode,
     NoteNode,
+    ObjectInstanceNode,
+    PackageDiagramNode,
     PackageNode,
+    ProfileElementNode,
     RelationModel,
     SequenceFragment,
     SequenceLifeline,
     SequenceMessage,
     StateNode,
     SystemBoundaryNode,
+    TimingLifelineNode,
     UseCaseNode,
 )
 
@@ -67,6 +80,10 @@ class ProjectState:
             self.packages: dict[str, PackageNode] = {}
             self.classes: dict[str, ClassNode] = {}
             self.entities: dict[str, EntityNode] = {}
+            self.db_views: dict[str, DBViewNode] = {}
+            self.db_procedures: dict[str, DBProcedureNode] = {}
+            self.db_sequences: dict[str, DBSequenceNode] = {}
+            self.erd_options: dict[str, Any] = {}
             self.actors: dict[str, ActorNode] = {}
             self.use_cases: dict[str, UseCaseNode] = {}
             self.states: dict[str, StateNode] = {}
@@ -78,6 +95,17 @@ class ProjectState:
             self.seq_lifelines: dict[str, SequenceLifeline] = {}
             self.seq_fragments: dict[str, SequenceFragment] = {}
             self.seq_messages: list[SequenceMessage] = []
+            self.objects: dict[str, ObjectInstanceNode] = {}
+            self.package_nodes: dict[str, PackageDiagramNode] = {}
+            self.composite_nodes: dict[str, CompositeNode] = {}
+            self.comm_participants: dict[str, CommunicationParticipant] = {}
+            self.comm_messages: list[CommunicationMessageModel] = []
+            self.overview_nodes: dict[str, InteractionOverviewNode] = {}
+            self.timing_lifelines: dict[str, TimingLifelineNode] = {}
+            self.timing_messages: list[dict[str, Any]] = []
+            self.profile_nodes: dict[str, ProfileElementNode] = {}
+            self.dfd_nodes: dict[str, DFDElementNode] = {}
+            self.constraints: dict[str, ConstraintNode] = {}
             self.notes: dict[str, NoteNode] = {}
             self.system_boundary: Optional[SystemBoundaryNode] = None
             self.diagram_names: dict[str, str] = {}
@@ -89,34 +117,24 @@ class ProjectState:
             self._snapshots: list[tuple[str, dict[str, Any]]] = []
             self._initialized = True
 
+    def _state_fields(self) -> tuple[str, ...]:
+        return (
+            "name", "packages", "classes", "entities", "db_views", "db_procedures",
+            "db_sequences", "erd_options", "actors", "use_cases", "states",
+            "activity_nodes", "activity_partitions", "deployment_nodes",
+            "deployment_artifacts", "components", "seq_lifelines", "seq_fragments",
+            "seq_messages", "objects", "package_nodes", "composite_nodes",
+            "comm_participants", "comm_messages", "overview_nodes",
+            "timing_lifelines", "timing_messages", "profile_nodes", "dfd_nodes",
+            "constraints", "notes", "system_boundary", "diagram_names",
+            "diagram_styles", "element_styles", "raw_elements", "raw_connectors",
+            "relations",
+        )
+
     def snapshot(self, label: str = "") -> int:
         """Save a deep copy of current model collections for undo (keeps last 10)."""
         with self._lock:
-            snap = {
-                "name": self.name,
-                "packages": copy.deepcopy(self.packages),
-                "classes": copy.deepcopy(self.classes),
-                "entities": copy.deepcopy(self.entities),
-                "actors": copy.deepcopy(self.actors),
-                "use_cases": copy.deepcopy(self.use_cases),
-                "states": copy.deepcopy(self.states),
-                "activity_nodes": copy.deepcopy(self.activity_nodes),
-                "activity_partitions": copy.deepcopy(self.activity_partitions),
-                "deployment_nodes": copy.deepcopy(self.deployment_nodes),
-                "deployment_artifacts": copy.deepcopy(self.deployment_artifacts),
-                "components": copy.deepcopy(self.components),
-                "seq_lifelines": copy.deepcopy(self.seq_lifelines),
-                "seq_fragments": copy.deepcopy(self.seq_fragments),
-                "seq_messages": copy.deepcopy(self.seq_messages),
-                "notes": copy.deepcopy(self.notes),
-                "system_boundary": copy.deepcopy(self.system_boundary),
-                "diagram_names": copy.deepcopy(self.diagram_names),
-                "diagram_styles": copy.deepcopy(self.diagram_styles),
-                "element_styles": copy.deepcopy(self.element_styles),
-                "raw_elements": copy.deepcopy(self.raw_elements),
-                "raw_connectors": copy.deepcopy(self.raw_connectors),
-                "relations": copy.deepcopy(self.relations),
-            }
+            snap = {k: copy.deepcopy(getattr(self, k)) for k in self._state_fields()}
             self._snapshots.append((label or "snapshot", snap))
             if len(self._snapshots) > 10:
                 self._snapshots = self._snapshots[-10:]
@@ -128,57 +146,23 @@ class ProjectState:
             if not self._snapshots:
                 return None
             label, snap = self._snapshots.pop()
-            self.name = snap["name"]
-            self.packages = snap["packages"]
-            self.classes = snap["classes"]
-            self.entities = snap["entities"]
-            self.actors = snap["actors"]
-            self.use_cases = snap["use_cases"]
-            self.states = snap["states"]
-            self.activity_nodes = snap["activity_nodes"]
-            self.activity_partitions = snap["activity_partitions"]
-            self.deployment_nodes = snap["deployment_nodes"]
-            self.deployment_artifacts = snap["deployment_artifacts"]
-            self.components = snap["components"]
-            self.seq_lifelines = snap["seq_lifelines"]
-            self.seq_fragments = snap["seq_fragments"]
-            self.seq_messages = snap["seq_messages"]
-            self.notes = snap["notes"]
-            self.system_boundary = snap["system_boundary"]
-            self.diagram_names = snap["diagram_names"]
-            self.diagram_styles = snap.get("diagram_styles", {})
-            self.element_styles = snap.get("element_styles", {})
-            self.raw_elements = snap.get("raw_elements", {})
-            self.raw_connectors = snap.get("raw_connectors", {})
-            self.relations = snap["relations"]
+            for k in self._state_fields():
+                if k in snap:
+                    setattr(self, k, snap[k])
             return label
 
     def clear(self, name: str = "ProjectModel") -> None:
         """Reset all storage collections and update project name."""
         with self._lock:
             self.name = name
-            self.packages.clear()
-            self.classes.clear()
-            self.entities.clear()
-            self.actors.clear()
-            self.use_cases.clear()
-            self.states.clear()
-            self.activity_nodes.clear()
-            self.activity_partitions.clear()
-            self.deployment_nodes.clear()
-            self.deployment_artifacts.clear()
-            self.components.clear()
-            self.seq_lifelines.clear()
-            self.seq_fragments.clear()
-            self.seq_messages.clear()
-            self.notes.clear()
-            self.system_boundary = None
-            self.diagram_names.clear()
-            self.diagram_styles.clear()
-            self.element_styles.clear()
-            self.raw_elements.clear()
-            self.raw_connectors.clear()
-            self.relations.clear()
+            for k in self._state_fields():
+                if k == "name":
+                    continue
+                val = getattr(self, k)
+                if isinstance(val, (dict, list)):
+                    val.clear()
+                else:
+                    setattr(self, k, None)
 
     def set_diagram_name(self, diag_type: str, name: str) -> None:
         """Set a custom title for a specific diagram type (e.g. 'ClassDiagram' -> 'Domain Model')."""
@@ -199,6 +183,12 @@ class ProjectState:
                 self.classes[node.id] = node
             elif isinstance(node, EntityNode):
                 self.entities[node.id] = node
+            elif isinstance(node, DBViewNode):
+                self.db_views[node.id] = node
+            elif isinstance(node, DBProcedureNode):
+                self.db_procedures[node.id] = node
+            elif isinstance(node, DBSequenceNode):
+                self.db_sequences[node.id] = node
             elif isinstance(node, ActorNode):
                 self.actors[node.id] = node
             elif isinstance(node, UseCaseNode):
@@ -219,10 +209,55 @@ class ProjectState:
                 self.seq_lifelines[node.id] = node
             elif isinstance(node, SequenceFragment):
                 self.seq_fragments[node.id] = node
+            elif isinstance(node, ObjectInstanceNode):
+                self.objects[node.id] = node
+            elif isinstance(node, PackageDiagramNode):
+                self.package_nodes[node.id] = node
+            elif isinstance(node, CompositeNode):
+                self.composite_nodes[node.id] = node
+            elif isinstance(node, CommunicationParticipant):
+                self.comm_participants[node.id] = node
+            elif isinstance(node, InteractionOverviewNode):
+                self.overview_nodes[node.id] = node
+            elif isinstance(node, TimingLifelineNode):
+                self.timing_lifelines[node.id] = node
+            elif isinstance(node, ProfileElementNode):
+                self.profile_nodes[node.id] = node
+            elif isinstance(node, DFDElementNode):
+                self.dfd_nodes[node.id] = node
+            elif isinstance(node, ConstraintNode):
+                self.constraints[node.id] = node
             elif isinstance(node, NoteNode):
                 self.notes[node.id] = node
             elif isinstance(node, SystemBoundaryNode):
                 self.system_boundary = node
+
+    def _all_node_collections(self) -> tuple[dict[str, Any], ...]:
+        return (
+            self.packages, self.classes, self.entities, self.db_views,
+            self.db_procedures, self.db_sequences, self.actors, self.use_cases,
+            self.states, self.activity_nodes, self.activity_partitions,
+            self.deployment_nodes, self.deployment_artifacts, self.components,
+            self.seq_lifelines, self.objects, self.package_nodes,
+            self.composite_nodes, self.comm_participants, self.overview_nodes,
+            self.timing_lifelines, self.profile_nodes, self.dfd_nodes,
+            self.constraints, self.notes,
+        )
+
+    def find_in(self, collection: dict[str, Any], identifier: str) -> Optional[Any]:
+        with self._lock:
+            if not identifier:
+                return None
+            if identifier in collection:
+                return collection[identifier]
+            for item in collection.values():
+                if getattr(item, "name", "") == identifier:
+                    return item
+            low = identifier.lower()
+            for item in collection.values():
+                if getattr(item, "name", "").lower() == low:
+                    return item
+            return None
 
     def add_relation(self, rel: RelationModel) -> None:
         """Add a relationship into the in-memory relations collection."""
@@ -236,32 +271,9 @@ class ProjectState:
     def find_node_by_id(self, node_id: str) -> Optional[BaseNode]:
         """Find any node by its unique XMI ID."""
         with self._lock:
-            if node_id in self.packages:
-                return self.packages[node_id]
-            if node_id in self.classes:
-                return self.classes[node_id]
-            if node_id in self.entities:
-                return self.entities[node_id]
-            if node_id in self.actors:
-                return self.actors[node_id]
-            if node_id in self.use_cases:
-                return self.use_cases[node_id]
-            if node_id in self.states:
-                return self.states[node_id]
-            if node_id in self.activity_nodes:
-                return self.activity_nodes[node_id]
-            if node_id in self.activity_partitions:
-                return self.activity_partitions[node_id]
-            if node_id in self.deployment_nodes:
-                return self.deployment_nodes[node_id]
-            if node_id in self.deployment_artifacts:
-                return self.deployment_artifacts[node_id]
-            if node_id in self.components:
-                return self.components[node_id]
-            if node_id in self.seq_lifelines:
-                return self.seq_lifelines[node_id]
-            if node_id in self.notes:
-                return self.notes[node_id]
+            for col in self._all_node_collections():
+                if node_id in col:
+                    return col[node_id]
             if self.system_boundary and self.system_boundary.id == node_id:
                 return self.system_boundary
             return None
@@ -269,33 +281,17 @@ class ProjectState:
     def find_node_by_name(self, name: str) -> Optional[BaseNode]:
         """Find any node by exact or case-insensitive name across all collections."""
         with self._lock:
-            all_collections = (
-                self.packages,
-                self.classes,
-                self.entities,
-                self.actors,
-                self.use_cases,
-                self.states,
-                self.activity_nodes,
-                self.activity_partitions,
-                self.deployment_nodes,
-                self.deployment_artifacts,
-                self.components,
-                self.seq_lifelines,
-                self.notes,
-            )
-            # 1. Exact match
+            all_collections = self._all_node_collections()
             for collection in all_collections:
                 for item in collection.values():
-                    if item.name == name:
+                    if getattr(item, "name", "") == name:
                         return item
             if self.system_boundary and self.system_boundary.name == name:
                 return self.system_boundary
-            # 2. Case-insensitive match
             name_lower = name.lower()
             for collection in all_collections:
                 for item in collection.values():
-                    if item.name.lower() == name_lower:
+                    if getattr(item, "name", "").lower() == name_lower:
                         return item
             if self.system_boundary and self.system_boundary.name.lower() == name_lower:
                 return self.system_boundary

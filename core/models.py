@@ -28,11 +28,23 @@ ClassRelationType = Literal[
     "Dependency",
     "Usage",
     "Realization",
+    "PackageImport",
+    "PackageMerge",
+    "ElementImport",
+    "Containment",
 ]
 
-VisibilityType = Literal["public", "private", "protected"]
-ParamDirectionType = Literal["in", "out", "return"]
-ClassElementType = Literal["Class", "Interface"]
+VisibilityType = Literal["public", "private", "protected", "package"]
+ParamDirectionType = Literal["in", "out", "inout", "return"]
+ClassElementType = Literal[
+    "Class",
+    "Interface",
+    "Enumeration",
+    "DataType",
+    "PrimitiveType",
+    "Signal",
+    "AssociationClass",
+]
 
 
 class AttributeModel(BaseNode):
@@ -42,6 +54,10 @@ class AttributeModel(BaseNode):
     type: str = Field(default="string", description="Data type")
     visibility: VisibilityType = Field(default="public", description="Visibility level")
     multiplicity: str = Field(default="", description="Multiplicity (e.g. '1', '0..1', '*')")
+    is_static: bool = Field(default=False, description="Classifier-scoped (static) attribute")
+    is_readonly: bool = Field(default=False, description="Read-only / final attribute")
+    is_derived: bool = Field(default=False, description="Derived attribute (/name)")
+    default_value: str = Field(default="", description="Initial / default value expression")
 
 
 class MethodParam(BaseNode):
@@ -49,7 +65,7 @@ class MethodParam(BaseNode):
 
     name: str = Field(..., min_length=1, description="Parameter name")
     type: str = Field(default="string", description="Parameter data type")
-    direction: ParamDirectionType = Field(default="in", description="Parameter direction (in/out/return)")
+    direction: ParamDirectionType = Field(default="in", description="Parameter direction (in/out/inout/return)")
 
 
 class MethodModel(BaseNode):
@@ -57,18 +73,25 @@ class MethodModel(BaseNode):
 
     name: str = Field(..., min_length=1, description="Method name")
     return_type: str = Field(default="void", description="Return type")
+    visibility: VisibilityType = Field(default="public", description="Visibility level")
+    is_abstract: bool = Field(default=False, description="Abstract operation")
+    is_static: bool = Field(default=False, description="Static operation")
     params: list[MethodParam] = Field(default_factory=list, description="Method parameter list")
 
 
 class ClassNode(BaseNode):
-    """Represents a UML Class or Interface classifier."""
+    """Represents a UML Class, Interface, Enumeration, DataType, PrimitiveType, Signal, or AssociationClass."""
 
     name: str = Field(..., min_length=1, description="Class name")
     is_abstract: bool = Field(default=False, description="Whether the class is abstract")
-    element_type: ClassElementType = Field(default="Class", description="Class or Interface")
+    is_leaf: bool = Field(default=False, description="Whether the class is final/leaf (cannot be subclassed)")
+    is_active: bool = Field(default=False, description="Whether the class is an active class")
+    element_type: ClassElementType = Field(default="Class", description="Class, Interface, Enumeration, DataType, PrimitiveType, Signal, or AssociationClass")
     package_id: Optional[str] = Field(default=None, description="Optional parent package ID")
     attributes: list[AttributeModel] = Field(default_factory=list, description="Class attributes")
     methods: list[MethodModel] = Field(default_factory=list, description="Class operations")
+    literals: list[str] = Field(default_factory=list, description="Enumeration literals when element_type='Enumeration'")
+    template_params: list[str] = Field(default_factory=list, description="Generic template parameters (e.g. ['T', 'K'])")
 
     @model_validator(mode="after")
     def validate_interface_rules(self) -> "ClassNode":
@@ -103,7 +126,7 @@ ERRelationType = Literal["1:1", "1:N", "M:N"]
 
 
 class ColumnModel(BaseNode):
-    """Represents an entity/table column."""
+    """Represents an entity/table column (supports composite PK, defaults, check constraints, id generators)."""
 
     name: str = Field(..., min_length=1, description="Column name")
     type: str = Field(default="VARCHAR", description="Column SQL / primitive data type")
@@ -113,6 +136,10 @@ class ColumnModel(BaseNode):
     length: Optional[int] = Field(default=None, description="Optional length or precision (e.g. 255)")
     scale: Optional[int] = Field(default=None, description="Optional numeric scale (e.g. 2 for numeric(15, 2))")
     is_nullable: bool = Field(default=True, description="Whether column allows NULL values")
+    default_value: str = Field(default="", description="Optional SQL default value expression")
+    check_constraint: str = Field(default="", description="Optional column-level CHECK constraint")
+    id_generator: str = Field(default="", description="Optional PK generator (native, identity, sequence, uuid, increment)")
+    unsigned: bool = Field(default=False, description="Unsigned numeric column")
 
     @model_validator(mode="before")
     @classmethod
@@ -124,6 +151,8 @@ class ColumnModel(BaseNode):
                 data["is_fk"] = data["is_foreign_key"]
             if "unique" in data and "is_unique" not in data:
                 data["is_unique"] = data["unique"]
+            if "default" in data and "default_value" not in data:
+                data["default_value"] = str(data["default"])
         return data
 
     @property
@@ -142,17 +171,69 @@ class ColumnModel(BaseNode):
         return self
 
 
+class DBIndexModel(BaseNode):
+    """Represents a database index on an ERD table."""
+
+    name: str = Field(..., min_length=1, description="Index name")
+    columns: list[str] = Field(default_factory=list, description="Indexed column names")
+    is_unique: bool = Field(default=False, description="Whether this is a UNIQUE index")
+
+
+class DBTriggerModel(BaseNode):
+    """Represents a database trigger attached to an ERD table or trigger container."""
+
+    name: str = Field(..., min_length=1, description="Trigger name")
+    timing: str = Field(default="AFTER", description="BEFORE, AFTER, or INSTEAD OF")
+    events: str = Field(default="INSERT", description="INSERT, UPDATE, DELETE, or comma-separated")
+    statement: str = Field(default="", description="Trigger SQL body / CREATE TRIGGER statement")
+
+
 class EntityNode(BaseNode):
-    """Represents an ER entity (table)."""
+    """Represents an ER entity / table (conceptual, logical, or physical)."""
 
     name: str = Field(..., min_length=1, description="Entity name")
+    schema_name: str = Field(default="", description="Optional database schema (e.g. 'public', 'billing')")
+    data_model: Literal["conceptual", "logical", "physical"] = Field(default="physical", description="ERD modeling level")
     columns: list[ColumnModel] = Field(default_factory=list, description="Entity columns")
+    indexes: list[DBIndexModel] = Field(default_factory=list, description="Database indexes on this table")
+    triggers: list[DBTriggerModel] = Field(default_factory=list, description="Database triggers on this table")
+    check_constraints: list[str] = Field(default_factory=list, description="Table-level CHECK expressions")
+    ddl_clauses: str = Field(default="", description="Extra DDL clauses (e.g. PARTITION BY RANGE)")
 
     def has_foreign_key(self) -> bool:
         return any(col.is_fk for col in self.columns)
 
     def has_primary_key(self) -> bool:
         return any(col.is_pk for col in self.columns)
+
+
+class DBViewNode(BaseNode):
+    """Represents a SQL Database View on an ER Diagram."""
+
+    name: str = Field(..., min_length=1, description="View name")
+    sql: str = Field(default="", description="SELECT / CREATE VIEW SQL statement")
+    columns: list[ColumnModel] = Field(default_factory=list, description="Projected view columns")
+    source_tables: list[str] = Field(default_factory=list, description="Referenced base table names")
+
+
+class DBProcedureNode(BaseNode):
+    """Represents a Stored Procedure or Database Function container entry on an ER Diagram."""
+
+    name: str = Field(..., min_length=1, description="Procedure or function name")
+    kind: Literal["procedure", "function"] = Field(default="procedure", description="procedure or function")
+    params: list[str] = Field(default_factory=list, description="Parameter list (e.g. 'IN user_id INT')")
+    return_type: str = Field(default="", description="Return SQL type for functions")
+    statement: str = Field(default="", description="SQL body / CREATE statement")
+
+
+class DBSequenceNode(BaseNode):
+    """Represents a Database Sequence on an ER Diagram."""
+
+    name: str = Field(..., min_length=1, description="Sequence name")
+    start_with: str = Field(default="1", description="Starting value")
+    increment_by: str = Field(default="1", description="Increment step")
+    min_value: str = Field(default="", description="Optional minimum value")
+    max_value: str = Field(default="", description="Optional maximum value")
 
 
 # Backwards compatibility alias
@@ -187,18 +268,34 @@ UseCaseModel = UseCaseNode
 # 4. State Machine Diagram Models
 # ---------------------------------------------------------
 
-StateType = Literal["Initial", "State", "Final"]
+StateType = Literal[
+    "Initial",
+    "State",
+    "Final",
+    "Choice",
+    "Junction",
+    "Fork",
+    "Join",
+    "ShallowHistory",
+    "DeepHistory",
+    "EntryPoint",
+    "ExitPoint",
+    "Terminate",
+    "Submachine",
+    "Region",
+]
 
 
 class StateNode(BaseNode):
-    """Represents a state vertex in a State Machine (supports nested composite states)."""
+    """Represents any UML 2.5 State Machine vertex (states, composite/orthogonal regions, pseudostates, submachines)."""
 
     name: str = Field(..., min_length=1, description="State name")
-    type: StateType = Field(default="State", description="State vertex type: Initial, State, Final")
-    parent_state_id: Optional[str] = Field(default=None, description="Optional parent composite state ID")
+    type: StateType = Field(default="State", description="State vertex type")
+    parent_state_id: Optional[str] = Field(default=None, description="Optional parent composite state or region ID")
     entry_action: str = Field(default="", description="Behavior executed upon state entry (entry / action)")
     do_activity: str = Field(default="", description="Ongoing activity executed while in state (do / activity)")
     exit_action: str = Field(default="", description="Behavior executed upon state exit (exit / action)")
+    internal_transitions: list[str] = Field(default_factory=list, description="Optional internal transitions inside the state")
 
 
 # Backwards compatibility alias
@@ -220,7 +317,16 @@ class RelationModel(BaseNode):
     target_multiplicity: str = Field(default="", description="Multiplicity at target end (e.g. '0..1', '1', '*')")
     trigger_event: str = Field(default="", description="Trigger event name for state transitions")
     guard_condition: str = Field(default="", description="Optional guard condition expression, e.g. '[balance >= total]'")
+    effect: str = Field(default="", description="Optional transition effect action (trigger [guard] / effect)")
     extension_point: str = Field(default="", description="Named extension point for UML Use Case <<extend>> relationships")
+    condition: str = Field(default="", description="Optional condition for <<extend>> or constraint")
+    source_role: str = Field(default="", description="Optional role name at source end")
+    target_role: str = Field(default="", description="Optional role name at target end")
+    identifying: bool = Field(default=False, description="ERD identifying (solid) vs non-identifying (dashed) foreign key")
+    on_delete: str = Field(default="", description="ERD ON DELETE action (CASCADE, SET NULL, RESTRICT, NO ACTION)")
+    on_update: str = Field(default="", description="ERD ON UPDATE action (CASCADE, SET NULL, RESTRICT, NO ACTION)")
+    constraint_name: str = Field(default="", description="Optional explicit FK/constraint name")
+    bidirectional: bool = Field(default=False, description="Optional bidirectional flow flag (e.g. DFD DataFlow)")
 
     @model_validator(mode="after")
     def validate_rules(self) -> "RelationModel":
@@ -299,6 +405,14 @@ class NoteNode(BaseNode):
     target_id: Optional[str] = Field(default=None, description="Optional ID of model element linked via Anchor")
 
 
+class ConstraintNode(BaseNode):
+    """Universal UML/ERD Constraint ({xor}, {ordered}, OCL) attachable to one or more elements."""
+
+    name: str = Field(default="Constraint", description="Constraint label")
+    expression: str = Field(..., min_length=1, description="Constraint expression (e.g. '{xor}', 'self.total >= 0')")
+    target_ids: list[str] = Field(default_factory=list, description="Attached element IDs")
+
+
 class SystemBoundaryNode(BaseNode):
     """Represents a System Boundary box on a Use Case Diagram enclosing use cases."""
 
@@ -313,20 +427,27 @@ class SystemBoundaryNode(BaseNode):
 ActivityNodeType = Literal[
     "Initial",
     "Action",
+    "CallBehavior",
+    "SendSignal",
+    "AcceptEvent",
+    "AcceptTimeEvent",
     "Decision",
     "Merge",
     "Fork",
     "Join",
+    "ObjectNode",
+    "DataStore",
+    "CentralBuffer",
     "Final",
     "FlowFinal",
 ]
 
 
 class ActivityNode(BaseNode):
-    """Represents a node in a UML Activity Diagram (Action, Decision, Fork, Join, Initial, Final)."""
+    """Represents any UML 2.5 Activity Diagram node."""
 
     name: str = Field(..., min_length=1, description="Activity node name or action description")
-    type: ActivityNodeType = Field(default="Action", description="Type: Initial, Action, Decision, Merge, Fork, Join, Final, FlowFinal")
+    type: ActivityNodeType = Field(default="Action", description="UML 2.5 Activity node type")
     partition_id: Optional[str] = Field(default=None, description="Optional ID of enclosing swimlane / partition")
 
 
@@ -335,12 +456,13 @@ class ActivityPartitionNode(BaseNode):
 
     name: str = Field(..., min_length=1, description="Partition / Swimlane name (e.g. 'Customer', 'PaymentGateway')")
     activity_node_ids: list[str] = Field(default_factory=list, description="IDs of activity nodes assigned to this partition")
+    orientation: Literal["vertical", "horizontal"] = Field(default="vertical", description="Swimlane orientation")
 
 
 class ActivityFlow(RelationModel):
-    """Represents a ControlFlow or ObjectFlow in an Activity Diagram."""
+    """Represents a ControlFlow, ObjectFlow, or ExceptionHandler in an Activity Diagram."""
 
-    type: str = Field(default="ControlFlow", description="Flow type: ControlFlow or ObjectFlow")
+    type: str = Field(default="ControlFlow", description="Flow type: ControlFlow, ObjectFlow, or ExceptionHandler")
     guard: str = Field(default="", description="Guard condition expression, e.g. '[is_valid == true]'")
     weight: str = Field(default="", description="Optional edge weight")
 
@@ -353,16 +475,20 @@ DeploymentNodeType = Literal[
     "Node",
     "Device",
     "ExecutionEnvironment",
+    "DeploymentSpecification",
+    "Component",
 ]
 
 
 class DeployNode(BaseNode):
-    """Represents a hardware, virtual machine, or container node in a Deployment Diagram."""
+    """Represents a hardware, virtual machine, container, or deployment specification in a Deployment Diagram."""
 
     name: str = Field(..., min_length=1, description="Node or server name (e.g. 'App Server', 'PostgreSQL DB')")
-    node_type: DeploymentNodeType = Field(default="Node", description="Node type: Node, Device, ExecutionEnvironment")
+    node_type: DeploymentNodeType = Field(default="Node", description="Node, Device, ExecutionEnvironment, DeploymentSpecification, or Component")
     parent_node_id: Optional[str] = Field(default=None, description="Optional parent node ID for nested environments")
     deployed_artifact_ids: list[str] = Field(default_factory=list, description="IDs of artifacts deployed on this node")
+    deployment_location: str = Field(default="", description="Optional deploymentLocation for DeploymentSpecification")
+    execution_location: str = Field(default="", description="Optional executionLocation for DeploymentSpecification")
 
 
 class ArtifactNode(BaseNode):
@@ -378,13 +504,14 @@ DeploymentRelationType = Literal[
     "Deployment",
     "Manifestation",
     "Dependency",
+    "Association",
 ]
 
 
 class DeploymentRelation(RelationModel):
-    """Represents a communication path, deployment link, or dependency in a Deployment Diagram."""
+    """Represents a communication path, deployment link, manifestation, or dependency in a Deployment Diagram."""
 
-    type: str = Field(default="CommunicationPath", description="CommunicationPath, Deployment, Manifestation, Dependency")
+    type: str = Field(default="CommunicationPath", description="CommunicationPath, Deployment, Manifestation, Dependency, Association")
     protocol: str = Field(default="", description="Network protocol or port (e.g. 'HTTPS (Port 443)', 'TCP/IP (5432)')")
 
 
@@ -392,24 +519,24 @@ class DeploymentRelation(RelationModel):
 # 9. Component Diagram Models
 # ---------------------------------------------------------
 
-ComponentElementType = Literal["Component", "Interface", "Package"]
-ComponentRelationType = Literal["Dependency", "Usage", "Realization", "Association"]
+ComponentElementType = Literal["Component", "Interface", "Package", "Artifact"]
+ComponentRelationType = Literal["Dependency", "Usage", "Realization", "Association", "Assembly", "Delegation", "Manifestation"]
 
 
 class ComponentNode(BaseNode):
-    """Represents a software Component, Interface, or Package container in a UML Component Diagram."""
+    """Represents a software Component, Interface, Package, or Artifact in a UML Component Diagram."""
 
-    name: str = Field(..., min_length=1, description="Component, Interface, or Package name")
-    component_type: ComponentElementType = Field(default="Component", description="Component, Interface, or Package")
+    name: str = Field(..., min_length=1, description="Component, Interface, Package, or Artifact name")
+    component_type: ComponentElementType = Field(default="Component", description="Component, Interface, Package, or Artifact")
     stereotype: str = Field(default="", description="Optional stereotype (e.g. 'service', 'database', 'spa')")
     parent_component_id: Optional[str] = Field(default=None, description="Optional parent package/component ID for nesting")
     ports: list[str] = Field(default_factory=list, description="Optional port names exposed by this component")
 
 
 class ComponentRelation(RelationModel):
-    """Represents Dependency, Usage (required interface), Realization (provided interface), or Association."""
+    """Represents Dependency, Usage, Realization, Assembly, Delegation, Manifestation, or Association."""
 
-    type: str = Field(default="Dependency", description="Dependency, Usage, Realization, Association")
+    type: str = Field(default="Dependency", description="Dependency, Usage, Realization, Assembly, Delegation, Manifestation, Association")
 
 
 # ---------------------------------------------------------
@@ -417,13 +544,13 @@ class ComponentRelation(RelationModel):
 # ---------------------------------------------------------
 
 LifelineType = Literal["Lifeline", "Actor"]
-MessageKind = Literal["Call", "Return", "Self", "Create", "Async"]
+MessageKind = Literal["Call", "Return", "Self", "Create", "Async", "Destroy", "Found", "Lost"]
 
 
 class SequenceLifeline(BaseNode):
     """Represents a Lifeline or Actor participant in a UML Sequence Diagram."""
 
-    name: str = Field(..., min_length=1, description="Participant name (e.g. 'Бухгалтер', 'AuthController')")
+    name: str = Field(..., min_length=1, description="Participant name (e.g. 'Accountant', 'AuthController')")
     lifeline_type: LifelineType = Field(default="Lifeline", description="'Lifeline' or 'Actor'")
 
 
@@ -433,7 +560,7 @@ class SequenceMessage(BaseNode):
     source_id: str = Field(..., description="Sender lifeline ID")
     target_id: str = Field(..., description="Receiver lifeline ID")
     name: str = Field(default="", description="Message signature/label")
-    kind: MessageKind = Field(default="Call", description="Call, Return, Self, Create, or Async")
+    kind: MessageKind = Field(default="Call", description="Call, Return, Self, Create, Async, Destroy, Found, or Lost")
     fragment_id: Optional[str] = Field(default=None, description="Optional CombinedFragment ID")
     operand_index: int = Field(default=0, description="Operand index inside CombinedFragment (0 for first branch, 1 for else)")
 
@@ -445,10 +572,92 @@ class SequenceOperand(BaseModel):
 
 
 class SequenceFragment(BaseNode):
-    """Represents a Combined Fragment (alt, opt, loop, par) in a Sequence Diagram."""
+    """Represents any of the 12 UML 2.5 Combined Fragments, InteractionUse (ref), or StateInvariant."""
 
-    operator: str = Field(default="alt", description="alt, opt, loop, par, break, critical")
+    operator: str = Field(default="alt", description="alt, opt, loop, par, break, critical, neg, assert, strict, seq, ignore, consider, ref, invariant")
     operands: list[SequenceOperand] = Field(default_factory=list, description="Guarded operand branches")
+    target_lifelines: list[str] = Field(default_factory=list, description="Optional covered lifeline names for ref/invariant")
+
+
+# ---------------------------------------------------------
+# 11. Additional UML 2.5 Diagrams & System Design (DFD)
+# ---------------------------------------------------------
+
+class ObjectInstanceNode(BaseNode):
+    """Represents an InstanceSpecification on a UML Object Diagram (e.g. order1 : Order)."""
+
+    name: str = Field(..., min_length=1, description="Instance name (e.g. 'order1')")
+    classifier: str = Field(default="", description="Classifier / class name (e.g. 'Order')")
+    slots: list[str] = Field(default_factory=list, description="Slot assignments (e.g. 'total = 1500')")
+    package_id: Optional[str] = Field(default=None, description="Optional parent package ID")
+
+
+class PackageDiagramNode(BaseNode):
+    """Represents a Package, Model, or Subsystem on a UML Package Diagram."""
+
+    name: str = Field(..., min_length=1, description="Package / Model / Subsystem name")
+    kind: Literal["Package", "Model", "Subsystem"] = Field(default="Package", description="Package, Model, or Subsystem")
+    parent_id: Optional[str] = Field(default=None, description="Optional parent container ID")
+
+
+class CompositeNode(BaseNode):
+    """Represents a StructuredClass, Part, Port, Collaboration, or CollaborationUse on a Composite Structure Diagram."""
+
+    name: str = Field(..., min_length=1, description="Element name")
+    kind: Literal["StructuredClass", "Part", "Port", "Collaboration", "CollaborationUse"] = Field(default="Part")
+    classifier: str = Field(default="", description="Optional type/classifier name (e.g. 'engine : Engine')")
+    multiplicity: str = Field(default="", description="Optional part multiplicity (e.g. '1..4')")
+    parent_id: Optional[str] = Field(default=None, description="Optional enclosing StructuredClass or Collaboration ID")
+
+
+class CommunicationParticipant(BaseNode):
+    """Represents a Lifeline or Actor on a UML Communication Diagram."""
+
+    name: str = Field(..., min_length=1, description="Participant name")
+    kind: Literal["Lifeline", "Actor"] = Field(default="Lifeline")
+
+
+class CommunicationMessageModel(BaseNode):
+    """Represents a numbered message on a UML Communication Diagram (e.g. 1: login())."""
+
+    source_id: str = Field(..., description="Sender participant ID")
+    target_id: str = Field(..., description="Receiver participant ID")
+    seq_no: str = Field(default="1", description="Sequence number (e.g. '1', '1.1', '2')")
+    label: str = Field(default="", description="Message signature/text")
+
+
+class InteractionOverviewNode(BaseNode):
+    """Represents a control node or InteractionUse (ref) on a UML Interaction Overview Diagram."""
+
+    name: str = Field(..., min_length=1, description="Node or InteractionUse reference name")
+    kind: Literal["Initial", "Final", "FlowFinal", "Decision", "Merge", "Fork", "Join", "InteractionUse", "Interaction"] = Field(default="InteractionUse")
+
+
+class TimingLifelineNode(BaseNode):
+    """Represents a StateLifeline or ValueLifeline on a UML Timing Diagram."""
+
+    name: str = Field(..., min_length=1, description="Lifeline name")
+    kind: Literal["StateLifeline", "ValueLifeline"] = Field(default="StateLifeline")
+    states: list[str] = Field(default_factory=list, description="Ordered state/value levels (bottom to top)")
+    timeline: list[dict[str, Any]] = Field(default_factory=list, description="Sequence of {time, state, constraint} points")
+
+
+class ProfileElementNode(BaseNode):
+    """Represents a Profile, Stereotype, or Metaclass on a UML Profile Diagram."""
+
+    name: str = Field(..., min_length=1, description="Profile, Stereotype, or Metaclass name")
+    kind: Literal["Profile", "Stereotype", "Metaclass"] = Field(default="Stereotype")
+    attributes: list[str] = Field(default_factory=list, description="Tagged value attributes on a Stereotype")
+    parent_id: Optional[str] = Field(default=None, description="Optional parent Profile ID")
+
+
+class DFDElementNode(BaseNode):
+    """Represents an ExternalEntity, Process, or DataStore on a Data Flow Diagram (DFD)."""
+
+    name: str = Field(..., min_length=1, description="Element name")
+    kind: Literal["ExternalEntity", "Process", "DataStore"] = Field(default="Process")
+    df_id: str = Field(default="", description="DFD identifier (e.g. '1.0', 'E1', '1' for D1)")
+    location: str = Field(default="", description="Optional process location/service header")
 
 
 # Backwards compatibility aliases

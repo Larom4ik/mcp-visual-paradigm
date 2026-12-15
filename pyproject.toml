@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-visual-paradigm"
-version = "2.0.3"
-description = "MCP server and universal Java plugin for generating and inspecting UML and ER diagrams in Visual Paradigm (14.x-18.x+)."
+version = "2.1.0"
+description = "MCP server and universal Java plugin for all 14 UML 2.5 diagrams, full ERD, DFD, and 1-to-1 Visual Paradigm OpenAPI styling (14.x-18.x+)."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

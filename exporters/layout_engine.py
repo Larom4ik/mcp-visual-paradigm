@@ -624,7 +624,7 @@ class ERDClusterLayout:
 
     def layout(self, state: ProjectState) -> dict[str, NodePlacement]:
         placements: dict[str, NodePlacement] = {}
-        if not state.entities:
+        if not state.entities and not state.db_views and not state.db_procedures and not state.db_sequences:
             return placements
 
         # 1. Topological partitioning by dependency depth
@@ -727,6 +727,32 @@ class ERDClusterLayout:
 
             curr_y += row_max_h + self.gap_y
 
+        # 5. Place supplementary ERD objects (Views, Procedures/Functions, Sequences) in clean rows below
+        extras: list[tuple[str, int, int]] = []
+        for vid, v in state.db_views.items():
+            vw = max(210, len(v.name) * 9 + 60)
+            vh = max(85, 42 + len(v.columns) * 20)
+            extras.append((vid, vw, vh))
+        for pid, p in state.db_procedures.items():
+            pw = max(210, len(p.name) * 9 + 60)
+            ph = max(75, 42 + len(p.params) * 18)
+            extras.append((pid, pw, ph))
+        for sid, s in state.db_sequences.items():
+            sw = max(180, len(s.name) * 9 + 50)
+            extras.append((sid, sw, 68))
+
+        if extras:
+            curr_x = self.start_x
+            row_h = 0
+            for idx_e, (eid, ew, eh) in enumerate(extras):
+                if idx_e > 0 and idx_e % 4 == 0:
+                    curr_x = self.start_x
+                    curr_y += row_h + self.gap_y
+                    row_h = 0
+                placements[eid] = NodePlacement(node_id=eid, shape_id=f"shape_{eid}", x=curr_x, y=curr_y, width=ew, height=eh)
+                curr_x += ew + self.gap_x
+                row_h = max(row_h, eh)
+
         return placements
 
 
@@ -745,8 +771,14 @@ class StateMachineFlowLayout:
 
     @staticmethod
     def _state_dim(st: StateNode) -> tuple[int, int]:
-        if st.type in ("Initial", "Final"):
+        if st.type in ("Initial", "Final", "ShallowHistory", "DeepHistory", "Terminate"):
             return 28, 28
+        if st.type in ("Junction", "EntryPoint", "ExitPoint"):
+            return 20, 20
+        if st.type == "Choice":
+            return 40, 40
+        if st.type in ("Fork", "Join"):
+            return 10, 120
         lines = [st.name]
         if getattr(st, "entry_action", ""):
             lines.append(f"entry / {st.entry_action}")
@@ -1462,3 +1494,367 @@ class WaypointRoutingEngine:
         """Backwards-compatible 2-endpoint helper returning (start, end)."""
         pts = WaypointRoutingEngine.calculate_orthogonal_route(src, tgt, is_loopback=is_loopback)
         return pts[0], pts[-1]
+
+
+# ---------------------------------------------------------
+# 8. Layouts for Additional UML 2.5 Diagrams & DFD
+# ---------------------------------------------------------
+
+class ObjectDiagramLayout:
+    """Balanced grid layout for UML Object Diagram instances with slot-aware sizing."""
+
+    def __init__(self, start_x: int = 70, start_y: int = 70, gap_x: int = 90, gap_y: int = 80):
+        self.start_x = start_x
+        self.start_y = start_y
+        self.gap_x = gap_x
+        self.gap_y = gap_y
+
+    def layout(self, state: ProjectState) -> dict[str, NodePlacement]:
+        placements: dict[str, NodePlacement] = {}
+        objs = list(state.objects.values())
+        if not objs:
+            return placements
+        cols = max(1, min(4, int(math.ceil(math.sqrt(len(objs))))))
+        curr_x, curr_y, row_h = self.start_x, self.start_y, 0
+        for idx, obj in enumerate(objs):
+            if idx > 0 and idx % cols == 0:
+                curr_x = self.start_x
+                curr_y += row_h + self.gap_y
+                row_h = 0
+            title = f"{obj.name} : {obj.classifier}" if obj.classifier else obj.name
+            max_len = max([len(title)] + [len(s) for s in obj.slots])
+            w = max(170, int(max_len * 8.2) + 40)
+            h = max(64, 42 + len(obj.slots) * 20)
+            placements[obj.id] = NodePlacement(node_id=obj.id, shape_id=f"shape_{obj.id}", x=curr_x, y=curr_y, width=w, height=h)
+            curr_x += w + self.gap_x
+            row_h = max(row_h, h)
+        return placements
+
+
+class PackageDiagramLayout:
+    """Recursive container layout for UML Package / Model / Subsystem diagrams."""
+
+    def __init__(self, start_x: int = 60, start_y: int = 60, gap_x: int = 70, gap_y: int = 70):
+        self.start_x = start_x
+        self.start_y = start_y
+        self.gap_x = gap_x
+        self.gap_y = gap_y
+
+    def layout(self, state: ProjectState) -> dict[str, NodePlacement]:
+        placements: dict[str, NodePlacement] = {}
+        nodes = state.package_nodes
+        if not nodes:
+            return placements
+
+        children_map: dict[str, list[str]] = {}
+        roots: list[str] = []
+        for nid, n in nodes.items():
+            if n.parent_id and n.parent_id in nodes and n.parent_id != nid:
+                children_map.setdefault(n.parent_id, []).append(nid)
+            else:
+                roots.append(nid)
+
+        def _measure(nid: str, visited: set[str]) -> tuple[int, int]:
+            if nid in visited:
+                return 180, 90
+            visited.add(nid)
+            kids = children_map.get(nid, [])
+            base_w = max(180, len(nodes[nid].name) * 9 + 50)
+            if not kids:
+                return base_w, 95
+            k_dims = [_measure(k, visited) for k in kids]
+            total_w = sum(d[0] for d in k_dims) + max(0, len(k_dims) - 1) * 32 + 56
+            max_h = max(d[1] for d in k_dims) + 74
+            return max(base_w, total_w), max(140, max_h)
+
+        def _place(nid: str, x: int, y: int, visited: set[str]) -> tuple[int, int]:
+            if nid in visited:
+                return 180, 90
+            visited.add(nid)
+            w, h = _measure(nid, set(visited) - {nid})
+            placements[nid] = NodePlacement(node_id=nid, shape_id=f"shape_{nid}", x=x, y=y, width=w, height=h)
+            cx = x + 28
+            cy = y + 46
+            for k in children_map.get(nid, []):
+                kw, _ = _place(k, cx, cy, visited)
+                cx += kw + 32
+            return w, h
+
+        curr_x, curr_y, row_h = self.start_x, self.start_y, 0
+        cols = max(1, min(3, len(roots)))
+        for idx, rid in enumerate(roots):
+            if idx > 0 and idx % cols == 0:
+                curr_x = self.start_x
+                curr_y += row_h + self.gap_y
+                row_h = 0
+            rw, rh = _place(rid, curr_x, curr_y, set())
+            curr_x += rw + self.gap_x
+            row_h = max(row_h, rh)
+        return placements
+
+
+class CompositeStructureLayout:
+    """Container-aware layout placing Parts inside StructuredClasses and Ports on container borders."""
+
+    def __init__(self, start_x: int = 70, start_y: int = 70, gap_x: int = 90, gap_y: int = 80):
+        self.start_x = start_x
+        self.start_y = start_y
+        self.gap_x = gap_x
+        self.gap_y = gap_y
+
+    def layout(self, state: ProjectState) -> dict[str, NodePlacement]:
+        placements: dict[str, NodePlacement] = {}
+        nodes = state.composite_nodes
+        if not nodes:
+            return placements
+
+        children_map: dict[str, list[str]] = {}
+        roots: list[str] = []
+        for nid, n in nodes.items():
+            if n.parent_id and n.parent_id in nodes and n.parent_id != nid:
+                children_map.setdefault(n.parent_id, []).append(nid)
+            else:
+                roots.append(nid)
+
+        curr_x = self.start_x
+        curr_y = self.start_y
+        for rid in roots:
+            r = nodes[rid]
+            kids = children_map.get(rid, [])
+            parts = [nodes[k] for k in kids if nodes[k].kind != "Port"]
+            ports = [nodes[k] for k in kids if nodes[k].kind == "Port"]
+
+            if not parts and not ports:
+                w = max(180, len(r.name) * 9 + 50)
+                h = 80
+                placements[rid] = NodePlacement(node_id=rid, shape_id=f"shape_{rid}", x=curr_x, y=curr_y, width=w, height=h)
+                curr_x += w + self.gap_x
+                continue
+
+            cols = max(1, min(3, len(parts) or 1))
+            part_w, part_h = 175, 70
+            rows = max(1, int(math.ceil(max(1, len(parts)) / cols)))
+            cont_w = max(260, cols * part_w + (cols - 1) * 50 + 90)
+            cont_h = max(180, rows * part_h + (rows - 1) * 50 + 95)
+            placements[rid] = NodePlacement(node_id=rid, shape_id=f"shape_{rid}", x=curr_x, y=curr_y, width=cont_w, height=cont_h)
+
+            for idx, p in enumerate(parts):
+                col = idx % cols
+                row = idx // cols
+                px = curr_x + 45 + col * (part_w + 50)
+                py = curr_y + 52 + row * (part_h + 50)
+                placements[p.id] = NodePlacement(node_id=p.id, shape_id=f"shape_{p.id}", x=px, y=py, width=part_w, height=part_h)
+
+            for idx, pt in enumerate(ports):
+                on_left = (idx % 2 == 0)
+                slot = idx // 2
+                px = curr_x - 10 if on_left else (curr_x + cont_w - 10)
+                py = curr_y + 65 + slot * 45
+                placements[pt.id] = NodePlacement(node_id=pt.id, shape_id=f"shape_{pt.id}", x=px, y=py, width=20, height=20)
+
+            curr_x += cont_w + self.gap_x
+        return placements
+
+
+class CommunicationLayout:
+    """Spacious 2-row grid layout for UML Communication Diagram lifelines leaving room for numbered messages."""
+
+    def __init__(self, start_x: int = 80, start_y: int = 90, gap_x: int = 210, gap_y: int = 160):
+        self.start_x = start_x
+        self.start_y = start_y
+        self.gap_x = gap_x
+        self.gap_y = gap_y
+
+    def layout(self, state: ProjectState) -> dict[str, NodePlacement]:
+        placements: dict[str, NodePlacement] = {}
+        parts = list(state.comm_participants.values())
+        if not parts:
+            return placements
+        cols = max(2, min(4, int(math.ceil(len(parts) / 2.0))))
+        for idx, p in enumerate(parts):
+            col = idx % cols
+            row = idx // cols
+            w = 70 if p.kind == "Actor" else max(150, len(p.name) * 9 + 40)
+            h = 85 if p.kind == "Actor" else 64
+            x = self.start_x + col * (170 + self.gap_x)
+            y = self.start_y + row * (90 + self.gap_y)
+            placements[p.id] = NodePlacement(node_id=p.id, shape_id=f"shape_{p.id}", x=x, y=y, width=w, height=h)
+        return placements
+
+
+class InteractionOverviewLayout:
+    """Top-down layered flow layout for UML Interaction Overview Diagrams."""
+
+    def __init__(self, start_x: int = 260, start_y: int = 60, gap_x: int = 160, gap_y: int = 75):
+        self.start_x = start_x
+        self.start_y = start_y
+        self.gap_x = gap_x
+        self.gap_y = gap_y
+
+    def layout(self, state: ProjectState) -> dict[str, NodePlacement]:
+        placements: dict[str, NodePlacement] = {}
+        nodes = state.overview_nodes
+        if not nodes:
+            return placements
+
+        depth: dict[str, int] = {}
+        starts = [n.id for n in nodes.values() if n.kind == "Initial"] or [next(iter(nodes.keys()))]
+        q = [(s, 0) for s in starts]
+        for s in starts:
+            depth[s] = 0
+        ov_rels = [r for r in state.relations if r.source_id in nodes and r.target_id in nodes]
+        while q:
+            nid, d = q.pop(0)
+            for r in ov_rels:
+                if r.source_id == nid and r.target_id not in depth:
+                    depth[r.target_id] = d + 1
+                    q.append((r.target_id, d + 1))
+        max_d = max(depth.values(), default=0)
+        for nid in nodes:
+            if nid not in depth:
+                max_d += 1
+                depth[nid] = max_d
+
+        rows: dict[int, list[str]] = {}
+        for nid, d in depth.items():
+            rows.setdefault(d, []).append(nid)
+
+        curr_y = self.start_y
+        for d in sorted(rows.keys()):
+            r_ids = rows[d]
+            dims = []
+            for nid in r_ids:
+                k = nodes[nid].kind
+                if k in ("Initial", "Final", "FlowFinal"):
+                    dims.append((28, 28))
+                elif k in ("Decision", "Merge"):
+                    dims.append((44, 44))
+                elif k in ("Fork", "Join"):
+                    dims.append((130, 10))
+                else:
+                    dims.append((max(190, len(nodes[nid].name) * 9 + 45), 76))
+            total_w = sum(w for w, _ in dims) + max(0, len(dims) - 1) * self.gap_x
+            cx = max(60, self.start_x + 120 - total_w // 2)
+            row_h = max(h for _, h in dims)
+            for nid, (w, h) in zip(r_ids, dims):
+                placements[nid] = NodePlacement(node_id=nid, shape_id=f"shape_{nid}", x=cx, y=curr_y + (row_h - h) // 2, width=w, height=h)
+                cx += w + self.gap_x
+            curr_y += row_h + self.gap_y
+        return placements
+
+
+class ProfileDiagramLayout:
+    """Two-tier layout: Metaclasses on top row, Profile containers with Stereotypes below."""
+
+    def __init__(self, start_x: int = 70, start_y: int = 60, gap_x: int = 70, gap_y: int = 100):
+        self.start_x = start_x
+        self.start_y = start_y
+        self.gap_x = gap_x
+        self.gap_y = gap_y
+
+    def layout(self, state: ProjectState) -> dict[str, NodePlacement]:
+        placements: dict[str, NodePlacement] = {}
+        nodes = state.profile_nodes
+        if not nodes:
+            return placements
+
+        metas = [n for n in nodes.values() if n.kind == "Metaclass"]
+        profiles = [n for n in nodes.values() if n.kind == "Profile"]
+        stereos = [n for n in nodes.values() if n.kind == "Stereotype"]
+
+        cx = self.start_x
+        for m in metas:
+            w = max(165, len(m.name) * 9 + 55)
+            placements[m.id] = NodePlacement(node_id=m.id, shape_id=f"shape_{m.id}", x=cx, y=self.start_y, width=w, height=64)
+            cx += w + self.gap_x
+
+        row2_y = self.start_y + (64 + self.gap_y if metas else 0)
+        cx = self.start_x
+        placed_stereos: set[str] = set()
+        for prof in profiles:
+            kids = [s for s in stereos if s.parent_id == prof.id]
+            s_dims = [(max(175, len(s.name) * 9 + 50), max(66, 44 + len(s.attributes) * 18)) for s in kids]
+            pw = max(240, sum(d[0] for d in s_dims) + max(0, len(s_dims) - 1) * 40 + 60)
+            ph = max(145, (max((d[1] for d in s_dims), default=66)) + 78)
+            placements[prof.id] = NodePlacement(node_id=prof.id, shape_id=f"shape_{prof.id}", x=cx, y=row2_y, width=pw, height=ph)
+            sx = cx + 30
+            for s, (sw, sh) in zip(kids, s_dims):
+                placements[s.id] = NodePlacement(node_id=s.id, shape_id=f"shape_{s.id}", x=sx, y=row2_y + 48, width=sw, height=sh)
+                placed_stereos.add(s.id)
+                sx += sw + 40
+            cx += pw + self.gap_x
+
+        for s in stereos:
+            if s.id in placed_stereos:
+                continue
+            sw = max(175, len(s.name) * 9 + 50)
+            sh = max(66, 44 + len(s.attributes) * 18)
+            placements[s.id] = NodePlacement(node_id=s.id, shape_id=f"shape_{s.id}", x=cx, y=row2_y, width=sw, height=sh)
+            cx += sw + self.gap_x
+        return placements
+
+
+class DFDLayeredLayout:
+    """Canonical Yourdon / Gane-Sarson DFD layout: External Entities on left/right, Processes in center, Data Stores along bottom."""
+
+    def __init__(self, start_x: int = 60, start_y: int = 70, gap_x: int = 120, gap_y: int = 95):
+        self.start_x = start_x
+        self.start_y = start_y
+        self.gap_x = gap_x
+        self.gap_y = gap_y
+
+    def layout(self, state: ProjectState) -> dict[str, NodePlacement]:
+        placements: dict[str, NodePlacement] = {}
+        nodes = state.dfd_nodes
+        if not nodes:
+            return placements
+
+        entities = [n for n in nodes.values() if n.kind == "ExternalEntity"]
+        processes = [n for n in nodes.values() if n.kind == "Process"]
+        stores = [n for n in nodes.values() if n.kind == "DataStore"]
+
+        # Split external entities between left boundary and right boundary
+        left_ents = entities[: max(1, (len(entities) + 1) // 2)] if entities else []
+        right_ents = entities[len(left_ents) :] if entities else []
+
+        # Center process grid (1 or 2 columns)
+        proc_cols = 1 if len(processes) <= 3 else 2
+        proc_w, proc_h = 195, 92
+        left_w = 165 if left_ents else 0
+        proc_start_x = self.start_x + (left_w + self.gap_x if left_ents else 0)
+
+        max_proc_x = proc_start_x
+        max_proc_y = self.start_y
+        for idx, p in enumerate(processes):
+            c = idx % proc_cols
+            r = idx // proc_cols
+            px = proc_start_x + c * (proc_w + self.gap_x)
+            py = self.start_y + r * (proc_h + self.gap_y)
+            placements[p.id] = NodePlacement(node_id=p.id, shape_id=f"shape_{p.id}", x=px, y=py, width=proc_w, height=proc_h)
+            max_proc_x = max(max_proc_x, px + proc_w)
+            max_proc_y = max(max_proc_y, py + proc_h)
+
+        # Left external entities
+        cy = self.start_y + 20
+        for e in left_ents:
+            placements[e.id] = NodePlacement(node_id=e.id, shape_id=f"shape_{e.id}", x=self.start_x, y=cy, width=165, height=72)
+            cy += 72 + self.gap_y
+        max_proc_y = max(max_proc_y, cy - self.gap_y)
+
+        # Right external entities
+        right_x = max_proc_x + self.gap_x
+        cy = self.start_y + 20
+        for e in right_ents:
+            placements[e.id] = NodePlacement(node_id=e.id, shape_id=f"shape_{e.id}", x=right_x, y=cy, width=175, height=72)
+            cy += 72 + self.gap_y
+        max_proc_y = max(max_proc_y, cy - self.gap_y)
+
+        # Bottom Data Stores row
+        store_y = max_proc_y + self.gap_y
+        sx = self.start_x
+        for st in stores:
+            sw = max(175, len(st.name) * 9 + 55)
+            placements[st.id] = NodePlacement(node_id=st.id, shape_id=f"shape_{st.id}", x=sx, y=store_y, width=sw, height=56)
+            sx += sw + self.gap_x
+
+        return placements

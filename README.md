@@ -39,12 +39,13 @@
 
 ## Features
 
-- **Direct rendering inside Visual Paradigm (Live Sync)**: Sends structured JSON over localhost (`127.0.0.1:19842`, configurable via `VP_MCP_PORT`) to a small Java 8 plugin (65 KB JAR) that creates native Visual Paradigm models and shapes via the VP OpenAPI — using VP's own `fitSize()`, orthogonal edge router, hierarchical/orthogonal auto-layout, and label placement.
+- **Direct rendering inside Visual Paradigm (Live Sync)**: Sends structured JSON over localhost (`127.0.0.1:19842`, configurable via `VP_MCP_PORT`) to a lightweight Java 8 plugin (~120 KB JAR) that creates native Visual Paradigm models and shapes via the VP OpenAPI — using VP's own `fitSize()`, orthogonal edge router, hierarchical/orthogonal auto-layout, and label placement.
 - **Works on Visual Paradigm 14.x through 18.x+**: Compiled to Java 8 bytecode with no heavy frameworks or version-locked APIs. Tested on VP 16.2 and compatible across VP 14–18+.
-- **8 diagram types**: Class, ER (physical database schema), Use Case, State Machine, Activity (with swimlanes), Deployment, Component (with native Required Interface `(` sockets and Ball & Socket interfaces), and Sequence (with `alt`/`opt`/`loop`/`par` fragments).
+- **Full System Design suite (16 native diagram types + universal OpenAPI engine)**: All **14 official UML 2.5 diagrams**, **100% Conceptual/Logical/Physical ERD** (composite PKs, views, indexes, triggers, stored procedures, sequences, `ON DELETE`/`ON UPDATE`), **Data Flow Diagrams (DFD)**, plus live access to all **1,318** Visual Paradigm model types and **93** diagram types via `vp_catalog` and `raw_elements`.
+- **1-to-1 Visual Paradigm styling & instant live patching**: Supports native fill colors, vertical/horizontal gradients, borders, dashes, fonts, stereotypes, typed Tagged Values, compartment display modes, and in-place `POST /patch` edits directly on open diagrams without redrawing.
 - **Optional AI Vision toggle**: A dedicated **Vision: OFF / ON** button in Visual Paradigm's `MCP` toolbar lets you control visual feedback with one click. Off by default (zero image tokens); when enabled, the server exports the diagram via VP's native image renderer (not a screen capture) and attaches a compact PNG preview directly to MCP responses so multimodal models can inspect layouts visually.
 - **Manual layout preservation & Undo**: Updating an existing diagram preserves your manual shape coordinates and connector waypoints by default (`preserve_layout=true`), and the server keeps 10 in-memory snapshots so any edit can be reverted via `patch_diagram(ops=[{"op": "undo"}])`.
-- **Small context footprint**: Uses 9 annotated tools (`ToolAnnotations` + full parameter schemas) and a compact 1-line syntax so an entire diagram is created in a single tool call instead of 20–40 round trips.
+- **Small context footprint**: Uses only **10** annotated tools (`ToolAnnotations` + full parameter schemas), on-demand MCP Resources (`vp://dsl-guide`, `vp://styling-guide`), and a compact 1-line DSL (72–87% fewer tokens than verbose JSON with manual coordinates).
 - **Local codebase scanner**: Parses Python, C# (.NET / EF Core), TypeScript/JavaScript, Prisma schemas, and SQL DDL locally and sends the result straight to Visual Paradigm without pasting source files into the LLM chat.
 - **Two-way inspection**: Reads open Visual Paradigm diagrams back into the chat — including table columns, SQL types, PK/FK/Unique constraints, class attributes, methods, and connectors — so you can edit existing manual diagrams or generate SQL migrations and models from them.
 - **Project graph, work log, and style memory**: Stores a temporal entity graph, done/pending task checklist, saved decisions/corrections, and manual VP edit drift detection in `.vp-mcp/architecture_graph.json`, while remembering your formatting habits in `~/.vp-mcp/style_profile.json`.
@@ -56,14 +57,22 @@
 
 | Diagram | `diagram_type` | Supported Elements |
 | :--- | :--- | :--- |
-| Class Diagram | `class` | Nested packages, classes, abstract classes, interfaces, attributes, methods, Composition, Aggregation, Generalization, Realization, Dependency, Usage (`<<use>>`), Association, notes |
-| ER Diagram | `erd` | `DBTable`, `DBColumn`, PostgreSQL & ANSI SQL types with precision/scale (`numeric(15, 2)`), PK/FK/Unique/Nullable constraints, `1:1`, `1:N`, `N:1`, `M:N` Crow's Foot relations |
+| Class Diagram | `class` | Nested packages, `Class`, `Interface`, `Enumeration` (literals), `DataType`, `PrimitiveType`, `Signal`, `AssociationClass`, templates `<T>`, static/readonly/derived modifiers, all UML relations + `<<import>>`/`<<merge>>` |
+| ER Diagram | `erd` | Conceptual / Logical / Physical `DBTable`, composite PKs, `DEFAULT`/`CHECK`/`IDENTITY`, `DBIndex`, `DBTrigger`, `DBView`, `Stored Procedures`, `DBSequence`, identifying/non-identifying FK, `ON DELETE`/`ON UPDATE` |
 | Use Case Diagram | `use_case` | Actors, System Boundary, use cases, Association, `<<Include>>`, `<<Extend>>` with named extension points, Generalization |
-| State Machine | `state` | Initial, State (`entry` / `do` / `exit`), nested composite states, Final, guarded transitions |
-| Activity Diagram | `activity` | Swimlanes (`ActivityPartition`), Initial, Action, Decision, Merge, Fork, Join, Final, FlowFinal, guarded flows |
-| Deployment Diagram | `deployment` | Tiered `Node`, `<<device>>`, nested `<<executionEnvironment>>`, deployed `<<artifact>>`, protocol-labeled communication paths, `<<deploy>>` |
-| Component Diagram | `component` | Nested packages and components, stereotypes, ports, native Ball & Socket interfaces, Realization, Usage (`<<use>>`), Dependency, Association |
-| Sequence Diagram | `sequence` | Actor and object lifelines, numbered sync calls, dashed returns, self-messages, `alt` / `opt` / `loop` / `par` combined fragments |
+| State Machine | `state` | All 14 UML 2.5 vertex types: Initial, State (`entry`/`do`/`exit`), Composite/Region, Choice, Junction, Fork, Join, Shallow/Deep History (`H`/`H*`), Entry/Exit Points, Submachine, Terminate, Final, `trigger [guard] / effect` |
+| Activity Diagram | `activity` | Swimlanes (`ActivityPartition`), Initial, Action, CallBehavior, SendSignal, AcceptEvent, Timer, Decision, Merge, Fork, Join, ObjectNode, DataStore, CentralBuffer, Final, FlowFinal |
+| Deployment Diagram | `deployment` | Tiered `Node`, `<<device>>`, `<<executionEnvironment>>`, `DeploymentSpecification`, deployed `<<artifact>>` and `Component`, protocol-labeled communication paths |
+| Component Diagram | `component` | Nested packages, components, artifacts, stereotypes, ports, native Ball & Socket interfaces, Realization, Usage (`<<use>>`), Dependency, Association |
+| Sequence Diagram | `sequence` | Actor/object lifelines, Sync/Async/Return/Self/Create/Destroy messages, all 12 `CombinedFragment` operators (`alt`, `opt`, `loop`, `par`, `break`, `critical`, `neg`, `assert`, `strict`, `seq`, `ignore`, `consider`) |
+| Object Diagram | `object` | `InstanceSpecification` (`obj : Class`), `Slot` values, `Link` |
+| Package Diagram | `package` | Nested `Package`, `Model`, `Subsystem`, `<<import>>`, `<<merge>>`, `<<access>>`, `Containment`, `Dependency` |
+| Composite Structure | `composite_structure` | `StructuredClass`, `Part` (with multiplicity), `Port`, `Collaboration`, `CollaborationUse`, `Connector` |
+| Communication Diagram | `communication` | Lifelines, actors, links with numbered messages (`1:`, `1.1:`, `2:`) |
+| Interaction Overview | `interaction_overview` | Initial, Final, Decision, Merge, Fork, Join, `InteractionUse` (`ref`), `ControlFlow` |
+| Timing Diagram | `timing` | `TimingFrame`, `StateLifeline` / `ValueLifeline`, `TimeUnit`, `StateCondition`, `TimeMessage` |
+| Profile Diagram | `profile` | `Profile`, `Stereotype` (with attributes), `<<metaclass>>`, `<<extend>>`, `Generalization` |
+| Data Flow Diagram | `dfd` | Yourdon / Gane & Sarson `DFExternalEntity`, numbered `DFProcess` (with location), `DFDataStore`, unidirectional & bidirectional `DFDataFlow` |
 
 ---
 

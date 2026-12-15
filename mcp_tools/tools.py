@@ -43,16 +43,28 @@ from core.dsl_parser import (
     parse_class_method,
     parse_class_relation,
     parse_comm_path,
+    parse_communication_message,
     parse_component_node,
     parse_component_relation,
+    parse_composite_node,
     parse_deployment_node,
+    parse_dfd_flow,
+    parse_dfd_node,
     parse_er_column,
+    parse_er_index,
     parse_er_relation,
+    parse_er_trigger,
     parse_named_item,
+    parse_object_instance,
+    parse_object_link,
+    parse_overview_node,
+    parse_package_node,
+    parse_profile_node,
     parse_sequence_lifeline,
     parse_sequence_message,
     parse_state_item,
     parse_state_transition,
+    parse_timing_lifeline,
     parse_uc_relation,
 )
 from core.linter import ArchitectureLinter
@@ -68,21 +80,37 @@ from core.models import (
     ClassRelation,
     ClassRelationType,
     ColumnModel,
+    CommunicationMessageModel,
+    CommunicationParticipant,
     ComponentNode,
     ComponentRelation,
+    CompositeNode,
+    ConstraintNode,
+    DBIndexModel,
+    DBProcedureNode,
+    DBSequenceNode,
+    DBTriggerModel,
+    DBViewNode,
     DeployNode,
     DeploymentRelation,
+    DFDElementNode,
     EntityNode,
     ERRelation,
+    InteractionOverviewNode,
     MethodModel,
     MethodParam,
+    ObjectInstanceNode,
+    PackageDiagramNode,
     ParamDirectionType,
+    ProfileElementNode,
+    RelationModel,
     SequenceFragment,
     SequenceLifeline,
     SequenceMessage,
     SequenceOperand,
     StateNode,
     StateType,
+    TimingLifelineNode,
     TransitionModel,
     UCRelation,
     UCRelationType,
@@ -139,8 +167,8 @@ def _creates_parent_cycle(nodes_map: dict[str, Any], attr: str, child_id: str, p
 
 def _norm_vis(vis: str) -> VisibilityType:
     m: dict[str, VisibilityType] = {
-        "+": "public", "-": "private", "#": "protected", "~": "public",
-        "public": "public", "private": "private", "protected": "protected",
+        "+": "public", "-": "private", "#": "protected", "~": "package",
+        "public": "public", "private": "private", "protected": "protected", "package": "package",
     }
     return m.get((vis or "public").strip().lower(), "public")
 
@@ -155,6 +183,16 @@ def _norm_class_rel(rel_type: str) -> ClassRelationType:
         "usage": "Usage",
         "use": "Usage",
         "realization": "Realization",
+        "packageimport": "PackageImport",
+        "package_import": "PackageImport",
+        "import": "PackageImport",
+        "packagemerge": "PackageMerge",
+        "package_merge": "PackageMerge",
+        "merge": "PackageMerge",
+        "elementimport": "ElementImport",
+        "element_import": "ElementImport",
+        "access": "ElementImport",
+        "containment": "Containment",
     }
     key = (rel_type or "association").strip().lower()
     if key not in allowed:
@@ -189,10 +227,18 @@ def _norm_uc_rel(rel_type: str) -> UCRelationType:
 
 
 def _norm_state_type(st_type: str) -> StateType:
-    allowed: dict[str, StateType] = {"initial": "Initial", "state": "State", "final": "Final"}
-    key = (st_type or "state").strip().lower()
+    allowed: dict[str, StateType] = {
+        "initial": "Initial", "state": "State", "final": "Final",
+        "choice": "Choice", "junction": "Junction", "fork": "Fork", "join": "Join",
+        "shallowhistory": "ShallowHistory", "shallow_history": "ShallowHistory", "h": "ShallowHistory",
+        "deephistory": "DeepHistory", "deep_history": "DeepHistory", "h*": "DeepHistory",
+        "entrypoint": "EntryPoint", "entry_point": "EntryPoint", "entry": "EntryPoint",
+        "exitpoint": "ExitPoint", "exit_point": "ExitPoint", "exit": "ExitPoint",
+        "terminate": "Terminate", "submachine": "Submachine", "region": "Region",
+    }
+    key = (st_type or "state").strip().lower().replace("-", "_").replace(" ", "_")
     if key not in allowed:
-        raise ValueError(f"Invalid State type '{st_type}'. Allowed: Initial, State, Final")
+        raise ValueError(f"Invalid State type '{st_type}'. Allowed: {', '.join(sorted(set(allowed.values())))}")
     return allowed[key]
 
 
@@ -207,6 +253,14 @@ def _norm_diagram_type(dtype: str, vp_diagram_type: str = "") -> str:
         "deployment": "DeploymentDiagram", "deployment_diagram": "DeploymentDiagram", "deploymentdiagram": "DeploymentDiagram", "infra": "DeploymentDiagram",
         "component": "ComponentDiagram", "component_diagram": "ComponentDiagram", "componentdiagram": "ComponentDiagram", "components": "ComponentDiagram",
         "sequence": "SequenceDiagram", "sequence_diagram": "SequenceDiagram", "sequencediagram": "SequenceDiagram", "interaction": "SequenceDiagram",
+        "object": "ObjectDiagram", "object_diagram": "ObjectDiagram", "objectdiagram": "ObjectDiagram",
+        "package": "PackageDiagram", "package_diagram": "PackageDiagram", "packagediagram": "PackageDiagram",
+        "composite": "CompositeStructureDiagram", "composite_structure": "CompositeStructureDiagram", "compositestructurediagram": "CompositeStructureDiagram",
+        "communication": "CommunicationDiagram", "communication_diagram": "CommunicationDiagram", "communicationdiagram": "CommunicationDiagram",
+        "interaction_overview": "InteractionOverviewDiagram", "overview": "InteractionOverviewDiagram", "interactionoverviewdiagram": "InteractionOverviewDiagram",
+        "timing": "TimingDiagram", "timing_diagram": "TimingDiagram", "timingdiagram": "TimingDiagram",
+        "profile": "ProfileDiagram", "profile_diagram": "ProfileDiagram", "profilediagram": "ProfileDiagram",
+        "dfd": "DataFlowDiagram", "data_flow": "DataFlowDiagram", "dataflow": "DataFlowDiagram", "dataflowdiagram": "DataFlowDiagram",
         "batch": "Batch", "all": "Batch",
     }
     if norm in mapping:
@@ -217,8 +271,8 @@ def _norm_diagram_type(dtype: str, vp_diagram_type: str = "") -> str:
     if raw and raw[0].isupper() and any(raw.endswith(sfx) for sfx in ("Diagram", "Chart", "Canvas", "Map", "Analysis", "Matrix", "Model")):
         return raw
     raise ValueError(
-        f"Unknown diagram_type '{dtype}'. Use one of: class, erd, use_case, state, activity, deployment, component, sequence, batch, "
-        "or 'raw' with spec['vp_diagram_type'] (see vp_catalog(scope='diagrams'))."
+        f"Unknown diagram_type '{dtype}'. Use one of: class, erd, use_case, state, activity, deployment, component, sequence, "
+        "object, package, composite_structure, communication, interaction_overview, timing, profile, dfd, batch, or 'raw'."
     )
 
 
@@ -283,23 +337,44 @@ def _populate_classes(spec: dict[str, Any], warnings: list[str]) -> None:
         if not name:
             continue
 
+        raw_et = str(c.get("element_type", "")).strip().lower()
+        et_map: dict[str, ClassElementType] = {
+            "interface": "Interface",
+            "enumeration": "Enumeration",
+            "enum": "Enumeration",
+            "datatype": "DataType",
+            "data_type": "DataType",
+            "primitivetype": "PrimitiveType",
+            "primitive": "PrimitiveType",
+            "signal": "Signal",
+            "associationclass": "AssociationClass",
+            "association_class": "AssociationClass",
+        }
         elem_type: ClassElementType = (
-            "Interface"
-            if (c.get("is_interface") or str(c.get("element_type", "")).lower() == "interface")
-            else "Class"
+            "Interface" if c.get("is_interface") else et_map.get(raw_et, "Class")
         )
         cls = state.find_class(name)
         if cls is None:
             cls = ClassNode(
                 name=name,
                 is_abstract=bool(c.get("is_abstract", False)),
+                is_leaf=bool(c.get("is_leaf", False)),
+                is_active=bool(c.get("is_active", False)),
                 element_type=elem_type,
+                literals=[str(x).strip() for x in (c.get("literals") or []) if str(x).strip()],
+                template_params=[str(x).strip() for x in (c.get("template_params") or []) if str(x).strip()],
                 description=c.get("description", ""),
             )
             state.add_node(cls)
         else:
             cls.is_abstract = bool(c.get("is_abstract", cls.is_abstract))
+            cls.is_leaf = bool(c.get("is_leaf", cls.is_leaf))
+            cls.is_active = bool(c.get("is_active", cls.is_active))
             cls.element_type = elem_type
+            if c.get("literals"):
+                cls.literals = [str(x).strip() for x in c["literals"] if str(x).strip()]
+            if c.get("template_params"):
+                cls.template_params = [str(x).strip() for x in c["template_params"] if str(x).strip()]
             if c.get("description"):
                 cls.description = c["description"]
         _apply_node_meta(cls, c_raw if isinstance(c_raw, dict) else c)
@@ -323,6 +398,10 @@ def _populate_classes(spec: dict[str, Any], warnings: list[str]) -> None:
                         type=str(a.get("type", "string")).strip(),
                         visibility=vis,
                         multiplicity=str(a.get("multiplicity", "")).strip(),
+                        is_static=bool(a.get("is_static", False)),
+                        is_readonly=bool(a.get("is_readonly", False)),
+                        is_derived=bool(a.get("is_derived", False)),
+                        default_value=str(a.get("default_value", "")).strip(),
                         description=a.get("description", ""),
                     )
                 )
@@ -336,7 +415,7 @@ def _populate_classes(spec: dict[str, Any], warnings: list[str]) -> None:
             for pm in (m.get("params") or m.get("parameters") or []):
                 if isinstance(pm, dict):
                     p_dir_raw = str(pm.get("direction", "in")).strip().lower()
-                    p_dir: ParamDirectionType = p_dir_raw if p_dir_raw in ("in", "out", "return") else "in"  # type: ignore
+                    p_dir: ParamDirectionType = p_dir_raw if p_dir_raw in ("in", "out", "inout", "return") else "in"  # type: ignore
                     param_models.append(
                         MethodParam(
                             name=str(pm.get("name", "arg")).strip(),
@@ -349,6 +428,9 @@ def _populate_classes(spec: dict[str, Any], warnings: list[str]) -> None:
                     MethodModel(
                         name=mname,
                         return_type=str(m.get("return_type", "void")).strip(),
+                        visibility=_norm_vis(m.get("visibility", "public")),
+                        is_abstract=bool(m.get("is_abstract", False)),
+                        is_static=bool(m.get("is_static", False)),
                         params=param_models,
                         description=m.get("description", ""),
                     )
@@ -381,18 +463,34 @@ def _populate_classes(spec: dict[str, Any], warnings: list[str]) -> None:
 
 
 def _populate_erd(spec: dict[str, Any], warnings: list[str]) -> None:
+    if isinstance(spec.get("erd_options"), dict):
+        state.erd_options.update(spec["erd_options"])
+
     raw_entities = spec.get("entities", spec.get("tables", []))
     for e_raw in raw_entities:
         e = parse_named_item(e_raw)
         ename = (e.get("name") or "").strip()
         if not ename:
             continue
+        dm_raw = str(e.get("data_model", "physical")).strip().lower()
+        dm_val = dm_raw if dm_raw in ("conceptual", "logical", "physical") else "physical"
         ent = state.find_entity(ename)
         if ent is None:
-            ent = EntityNode(name=ename, description=e.get("description", ""))
+            ent = EntityNode(
+                name=ename,
+                schema_name=str(e.get("schema", e.get("schema_name", ""))).strip(),
+                data_model=dm_val,  # type: ignore
+                ddl_clauses=str(e.get("ddl_clauses", "")).strip(),
+                description=e.get("description", ""),
+            )
             state.add_node(ent)
-        elif e.get("description"):
-            ent.description = e["description"]
+        else:
+            if e.get("description"):
+                ent.description = e["description"]
+            if e.get("schema") or e.get("schema_name"):
+                ent.schema_name = str(e.get("schema", e.get("schema_name", ""))).strip()
+            if e.get("data_model"):
+                ent.data_model = dm_val  # type: ignore
         _apply_node_meta(ent, e_raw if isinstance(e_raw, dict) else e)
 
         for col_raw in e.get("columns", []):
@@ -403,13 +501,8 @@ def _populate_erd(spec: dict[str, Any], warnings: list[str]) -> None:
             is_pk = bool(c.get("is_pk", c.get("is_primary_key", False)))
             is_fk = bool(c.get("is_fk", c.get("is_foreign_key", False)))
 
-            # Enforce strictly 1 PK per entity
-            if is_pk and any(ex.is_pk for ex in ent.columns):
-                warnings.append(f"Entity '{ent.name}': ignored duplicate PK flag on '{cname}'.")
-                is_pk = False
-
-            # Auto-detect FK by naming convention if not PK
-            if not is_pk and not is_fk and _looks_like_fk_column(cname):
+            # Auto-detect FK by naming convention if not explicitly set
+            if not is_fk and _looks_like_fk_column(cname):
                 is_fk = True
 
             ent.columns.append(
@@ -422,9 +515,96 @@ def _populate_erd(spec: dict[str, Any], warnings: list[str]) -> None:
                     is_fk=is_fk,
                     is_unique=False if is_pk else bool(c.get("is_unique", c.get("unique", False))),
                     is_nullable=False if is_pk else bool(c.get("is_nullable", True)),
+                    default_value=str(c.get("default_value", c.get("default", ""))).strip(),
+                    check_constraint=str(c.get("check_constraint", "")).strip(),
+                    id_generator=str(c.get("id_generator", "")).strip(),
+                    unsigned=bool(c.get("unsigned", False)),
                     description=c.get("description", ""),
                 )
             )
+
+        for ix_raw in e.get("indexes", []):
+            ix = parse_er_index(ix_raw)
+            if ix.get("name") and not any(x.name == ix["name"] for x in ent.indexes):
+                ent.indexes.append(DBIndexModel(name=ix["name"], columns=list(ix.get("columns", [])), is_unique=bool(ix.get("is_unique", False))))
+
+        for tr_raw in e.get("triggers", []):
+            tr = parse_er_trigger(tr_raw)
+            if tr.get("name") and not any(x.name == tr["name"] for x in ent.triggers):
+                ent.triggers.append(
+                    DBTriggerModel(
+                        name=tr["name"],
+                        timing=str(tr.get("timing", "AFTER")),
+                        events=str(tr.get("events", "INSERT")),
+                        statement=str(tr.get("statement", "")),
+                    )
+                )
+
+        for chk in e.get("check_constraints", []):
+            cs = str(chk).strip()
+            if cs and cs not in ent.check_constraints:
+                ent.check_constraints.append(cs)
+
+    # Views
+    for v_raw in spec.get("views", []):
+        v = parse_named_item(v_raw)
+        vname = (v.get("name") or "").strip()
+        if not vname or state.find_in(state.db_views, vname):
+            continue
+        vcols = [
+            ColumnModel(
+                name=(pc.get("name") or "col").strip(),
+                type=str(pc.get("type", "varchar")).strip(),
+                length=pc.get("length"),
+                scale=pc.get("scale"),
+            )
+            for pc in (parse_er_column(cr) for cr in v.get("columns", []))
+            if pc.get("name")
+        ]
+        vnode = DBViewNode(
+            name=vname,
+            sql=str(v.get("sql", v.get("query", ""))).strip(),
+            columns=vcols,
+            source_tables=[str(t).strip() for t in v.get("source_tables", []) if str(t).strip()],
+            description=v.get("description", ""),
+        )
+        _apply_node_meta(vnode, v_raw if isinstance(v_raw, dict) else v)
+        state.add_node(vnode)
+
+    # Stored Procedures & Functions
+    for p_raw in spec.get("procedures", spec.get("functions", [])):
+        p = parse_named_item(p_raw)
+        pname = (p.get("name") or "").strip()
+        if not pname or state.find_in(state.db_procedures, pname):
+            continue
+        pkind = "function" if str(p.get("kind", "procedure")).strip().lower() == "function" else "procedure"
+        pnode = DBProcedureNode(
+            name=pname,
+            kind=pkind,  # type: ignore
+            params=[str(x).strip() for x in p.get("params", []) if str(x).strip()],
+            return_type=str(p.get("return_type", "")).strip(),
+            statement=str(p.get("statement", p.get("sql", ""))).strip(),
+            description=p.get("description", ""),
+        )
+        _apply_node_meta(pnode, p_raw if isinstance(p_raw, dict) else p)
+        state.add_node(pnode)
+
+    # Sequences
+    for s_raw in spec.get("sequences", []):
+        s = parse_named_item(s_raw)
+        sname = (s.get("name") or "").strip()
+        if not sname or state.find_in(state.db_sequences, sname):
+            continue
+        snode = DBSequenceNode(
+            name=sname,
+            start_with=str(s.get("start_with", "1")),
+            increment_by=str(s.get("increment_by", "1")),
+            min_value=str(s.get("min_value", "")),
+            max_value=str(s.get("max_value", "")),
+            description=s.get("description", ""),
+        )
+        _apply_node_meta(snode, s_raw if isinstance(s_raw, dict) else s)
+        state.add_node(snode)
 
     raw_rels = spec.get("relations", spec.get("er_relations", spec.get("relationships", [])))
     for r_raw in raw_rels:
@@ -455,7 +635,19 @@ def _populate_erd(spec: dict[str, Any], warnings: list[str]) -> None:
                 child.columns.append(ColumnModel(name=fk_name, type=pk_type, is_fk=True, is_nullable=False))
                 warnings.append(f"Auto-added FK column '{child.name}.{fk_name}' for {rtype} relation.")
 
-        state.add_relation(ERRelation(source_id=src.id, target_id=tgt.id, type=rtype))
+        state.add_relation(
+            ERRelation(
+                source_id=src.id,
+                target_id=tgt.id,
+                type=rtype,
+                name=str(r.get("name", "")).strip(),
+                identifying=bool(r.get("identifying", False)),
+                on_delete=str(r.get("on_delete", "")).strip(),
+                on_update=str(r.get("on_update", "")).strip(),
+                source_multiplicity=str(r.get("source_multiplicity", "")).strip(),
+                target_multiplicity=str(r.get("target_multiplicity", "")).strip(),
+            )
+        )
 
 
 def _populate_use_cases(spec: dict[str, Any], warnings: list[str]) -> None:
@@ -503,31 +695,32 @@ def _populate_use_cases(spec: dict[str, Any], warnings: list[str]) -> None:
 
 
 def _populate_states(spec: dict[str, Any], warnings: list[str]) -> None:
-    parsed = [parse_state_item(s_raw) for s_raw in spec.get("states", [])]
-    # Pass 1: create states
-    for s in parsed:
+    raw_items = spec.get("states", [])
+    parsed = [(s_raw, parse_state_item(s_raw)) for s_raw in raw_items]
+    # Pass 1: create states (all 14 UML 2.5 vertex types)
+    for s_raw, s in parsed:
         if not s.get("name"):
             continue
         st = state.find_state(s["name"])
         st_type = _norm_state_type(s.get("type", "State"))
         if st is None:
-            state.add_node(
-                StateNode(
-                    name=s["name"],
-                    type=st_type,
-                    entry_action=s.get("entry", ""),
-                    do_activity=s.get("do", ""),
-                    exit_action=s.get("exit", ""),
-                    description=s.get("description", ""),
-                )
+            st = StateNode(
+                name=s["name"],
+                type=st_type,
+                entry_action=s.get("entry", ""),
+                do_activity=s.get("do", ""),
+                exit_action=s.get("exit", ""),
+                description=s.get("description", ""),
             )
+            state.add_node(st)
         else:
             if s.get("entry"): st.entry_action = s["entry"]
             if s.get("do"): st.do_activity = s["do"]
             if s.get("exit"): st.exit_action = s["exit"]
+        _apply_node_meta(st, s_raw if isinstance(s_raw, dict) else s)
 
     # Pass 2: link nested composite parent states
-    for s in parsed:
+    for _, s in parsed:
         parent_ref = s.get("parent") or s.get("parent_state")
         if s.get("name") and parent_ref:
             st = state.find_state(s["name"])
@@ -541,7 +734,7 @@ def _populate_states(spec: dict[str, Any], warnings: list[str]) -> None:
             continue
         src = state.find_state(t["source"])
         tgt = state.find_state(t["target"])
-        if not src or not tgt or src.type == "Final":
+        if not src or not tgt or src.type in ("Final", "Terminate"):
             warnings.append(f"Skipped invalid transition: {t.get('source')} -> {t.get('target')}.")
             continue
         state.add_relation(
@@ -551,6 +744,7 @@ def _populate_states(spec: dict[str, Any], warnings: list[str]) -> None:
                 type="Transition",
                 trigger_event=str(t.get("trigger", "")).strip(),
                 guard_condition=str(t.get("guard", "")).strip(),
+                effect=str(t.get("effect", "")).strip(),
             )
         )
 
@@ -559,8 +753,15 @@ def _populate_activity(spec: dict[str, Any], warnings: list[str]) -> None:
     for p_raw in spec.get("partitions", spec.get("activity_partitions", spec.get("swimlanes", []))):
         p = parse_named_item(p_raw)
         if p.get("name") and not state.find_activity_partition(p["name"]):
-            state.add_node(ActivityPartitionNode(name=p["name"], description=p.get("description", "")))
+            part = ActivityPartitionNode(name=p["name"], description=p.get("description", ""))
+            _apply_node_meta(part, p_raw if isinstance(p_raw, dict) else p)
+            state.add_node(part)
 
+    valid_types = (
+        "Initial", "Action", "CallBehavior", "SendSignal", "AcceptEvent", "AcceptTimeEvent",
+        "Decision", "Merge", "Fork", "Join", "ObjectNode", "DataStore", "CentralBuffer",
+        "Final", "FlowFinal",
+    )
     for n_raw in spec.get("nodes", spec.get("activity_nodes", spec.get("actions", []))):
         n = parse_activity_node(n_raw)
         name = (n.get("name") or "").strip()
@@ -575,7 +776,6 @@ def _populate_activity(spec: dict[str, Any], warnings: list[str]) -> None:
                 state.add_node(part_obj)
 
         node = state.find_activity_node(name)
-        valid_types = ("Initial", "Action", "Decision", "Merge", "Fork", "Join", "Final", "FlowFinal")
         nt = next((v for v in valid_types if v.lower() == str(n.get("type", "Action")).strip().lower()), "Action")
         if node is None:
             node = ActivityNode(
@@ -585,6 +785,7 @@ def _populate_activity(spec: dict[str, Any], warnings: list[str]) -> None:
                 description=n.get("description", ""),
             )
             state.add_node(node)
+        _apply_node_meta(node, n_raw if isinstance(n_raw, dict) else n)
         if part_obj and node.id not in part_obj.activity_node_ids:
             part_obj.activity_node_ids.append(node.id)
             node.partition_id = part_obj.id
@@ -605,19 +806,35 @@ def _populate_activity(spec: dict[str, Any], warnings: list[str]) -> None:
 
 def _populate_deployment(spec: dict[str, Any], warnings: list[str]) -> None:
     raw_nodes = spec.get("nodes", spec.get("deployment_nodes", []))
-    parsed_nodes = [parse_deployment_node(n) for n in raw_nodes]
+    parsed_nodes = [(n, parse_deployment_node(n)) for n in raw_nodes]
 
     # Pass 1: create all nodes
-    for n in parsed_nodes:
+    nt_map = {
+        "device": "Device",
+        "env": "ExecutionEnvironment",
+        "executionenvironment": "ExecutionEnvironment",
+        "spec": "DeploymentSpecification",
+        "deploymentspecification": "DeploymentSpecification",
+        "component": "Component",
+    }
+    for n_raw, n in parsed_nodes:
         name = (n.get("name") or "").strip()
         if not name or state.find_deploy_node(name):
             continue
         nt_raw = str(n.get("node_type", n.get("type", "Node"))).strip().lower()
-        nt = "Device" if nt_raw == "device" else ("ExecutionEnvironment" if nt_raw in ("env", "executionenvironment") else "Node")
-        state.add_node(DeployNode(name=name, node_type=nt, description=n.get("description", "")))  # type: ignore
+        nt = nt_map.get(nt_raw, "Node")
+        dnode = DeployNode(
+            name=name,
+            node_type=nt,  # type: ignore
+            deployment_location=str(n.get("deployment_location", "")).strip(),
+            execution_location=str(n.get("execution_location", "")).strip(),
+            description=n.get("description", ""),
+        )
+        _apply_node_meta(dnode, n_raw if isinstance(n_raw, dict) else n)
+        state.add_node(dnode)
 
     # Pass 2: link parent_node hierarchy
-    for n in parsed_nodes:
+    for _, n in parsed_nodes:
         name = (n.get("name") or "").strip()
         parent_ref = n.get("parent_node") or n.get("parent")
         if name and parent_ref:
@@ -801,6 +1018,240 @@ def _populate_notes(spec: dict[str, Any]) -> None:
             state.add_note(text=str(n["text"]).strip(), target=n.get("attached_to") or n.get("target"))
 
 
+def _populate_constraints(spec: dict[str, Any]) -> None:
+    for c_raw in spec.get("constraints", []):
+        if isinstance(c_raw, str) and c_raw.strip():
+            state.add_node(ConstraintNode(name="Constraint", expression=c_raw.strip()))
+        elif isinstance(c_raw, dict) and (c_raw.get("expression") or c_raw.get("name")):
+            expr = str(c_raw.get("expression") or c_raw.get("name")).strip()
+            t_ids: list[str] = []
+            for tref in c_raw.get("targets", c_raw.get("attached_to", [])) or []:
+                node = state.find_node_by_name(str(tref).strip())
+                if node:
+                    t_ids.append(node.id)
+            state.add_node(ConstraintNode(name=str(c_raw.get("name", "Constraint")), expression=expr, target_ids=t_ids))
+
+
+def _populate_objects(spec: dict[str, Any], warnings: list[str]) -> None:
+    for o_raw in spec.get("objects", spec.get("instances", [])):
+        o = parse_object_instance(o_raw)
+        name = (o.get("name") or "").strip()
+        if not name:
+            continue
+        node = state.find_in(state.objects, name)
+        if node is None:
+            node = ObjectInstanceNode(
+                name=name,
+                classifier=str(o.get("classifier", "")).strip(),
+                slots=[str(s).strip() for s in o.get("slots", []) if str(s).strip()],
+                description=o.get("description", ""),
+            )
+            state.add_node(node)
+        _apply_node_meta(node, o_raw if isinstance(o_raw, dict) else o)
+
+    for l_raw in spec.get("links", spec.get("relations", [])):
+        lk = parse_object_link(l_raw)
+        src = state.find_in(state.objects, lk.get("source", ""))
+        tgt = state.find_in(state.objects, lk.get("target", ""))
+        if src and tgt:
+            state.add_relation(RelationModel(source_id=src.id, target_id=tgt.id, type="Link", name=lk.get("name", "")))
+        elif lk.get("source") or lk.get("target"):
+            warnings.append(f"Skipped object link: {lk.get('source')} -- {lk.get('target')}")
+
+
+def _populate_package_diagram(spec: dict[str, Any], warnings: list[str]) -> None:
+    parsed = [(p_raw, parse_package_node(p_raw)) for p_raw in spec.get("packages", spec.get("nodes", []))]
+    for p_raw, p in parsed:
+        name = (p.get("name") or "").strip()
+        if not name or state.find_in(state.package_nodes, name):
+            continue
+        kind = p.get("kind", "Package")
+        if kind not in ("Package", "Model", "Subsystem"):
+            kind = "Package"
+        node = PackageDiagramNode(name=name, kind=kind, description=p.get("description", ""))  # type: ignore
+        _apply_node_meta(node, p_raw if isinstance(p_raw, dict) else p)
+        state.add_node(node)
+    for _, p in parsed:
+        if p.get("name") and p.get("parent"):
+            ch = state.find_in(state.package_nodes, p["name"])
+            par = state.find_in(state.package_nodes, str(p["parent"]).strip())
+            if ch and par and not _creates_parent_cycle(state.package_nodes, "parent_id", ch.id, par.id):
+                ch.parent_id = par.id
+    for r_raw in spec.get("relations", []):
+        r = parse_class_relation(r_raw)
+        src = state.find_in(state.package_nodes, r.get("source", ""))
+        tgt = state.find_in(state.package_nodes, r.get("target", ""))
+        if src and tgt:
+            state.add_relation(RelationModel(source_id=src.id, target_id=tgt.id, type=r.get("type", "Dependency"), name=r.get("name", "")))
+
+
+def _populate_composite(spec: dict[str, Any], warnings: list[str]) -> None:
+    parsed = [(n_raw, parse_composite_node(n_raw)) for n_raw in spec.get("nodes", spec.get("parts", []))]
+    for n_raw, n in parsed:
+        name = (n.get("name") or "").strip()
+        if not name or state.find_in(state.composite_nodes, name):
+            continue
+        kind = n.get("kind", "Part")
+        if kind not in ("StructuredClass", "Part", "Port", "Collaboration", "CollaborationUse"):
+            kind = "Part"
+        node = CompositeNode(
+            name=name,
+            kind=kind,  # type: ignore
+            classifier=str(n.get("classifier", "")).strip(),
+            multiplicity=str(n.get("multiplicity", "")).strip(),
+            description=n.get("description", ""),
+        )
+        _apply_node_meta(node, n_raw if isinstance(n_raw, dict) else n)
+        state.add_node(node)
+    for _, n in parsed:
+        if n.get("name") and n.get("parent"):
+            ch = state.find_in(state.composite_nodes, n["name"])
+            par = state.find_in(state.composite_nodes, str(n["parent"]).strip())
+            if ch and par and not _creates_parent_cycle(state.composite_nodes, "parent_id", ch.id, par.id):
+                ch.parent_id = par.id
+    for c_raw in spec.get("connectors", spec.get("relations", [])):
+        c = parse_object_link(c_raw)
+        src = state.find_in(state.composite_nodes, c.get("source", ""))
+        tgt = state.find_in(state.composite_nodes, c.get("target", ""))
+        if src and tgt:
+            state.add_relation(RelationModel(source_id=src.id, target_id=tgt.id, type="Connector", name=c.get("name", "")))
+
+
+def _populate_communication(spec: dict[str, Any], warnings: list[str]) -> None:
+    for p_raw in spec.get("participants", spec.get("lifelines", [])):
+        p = parse_sequence_lifeline(p_raw)
+        name = (p.get("name") or "").strip()
+        if not name or state.find_in(state.comm_participants, name):
+            continue
+        kind = "Actor" if str(p.get("type", "")).lower() == "actor" else "Lifeline"
+        node = CommunicationParticipant(name=name, kind=kind, description=p.get("description", ""))  # type: ignore
+        _apply_node_meta(node, p_raw if isinstance(p_raw, dict) else p)
+        state.add_node(node)
+    for idx, m_raw in enumerate(spec.get("messages", []), start=1):
+        m = parse_communication_message(m_raw)
+        src = state.find_in(state.comm_participants, m.get("source", ""))
+        tgt = state.find_in(state.comm_participants, m.get("target", ""))
+        if src and tgt:
+            state.comm_messages.append(
+                CommunicationMessageModel(
+                    source_id=src.id,
+                    target_id=tgt.id,
+                    seq_no=str(m.get("seq_no") or idx),
+                    label=str(m.get("label", m.get("name", ""))).strip(),
+                )
+            )
+
+
+def _populate_overview(spec: dict[str, Any], warnings: list[str]) -> None:
+    for n_raw in spec.get("nodes", []):
+        n = parse_overview_node(n_raw)
+        name = (n.get("name") or "").strip()
+        if not name or state.find_in(state.overview_nodes, name):
+            continue
+        node = InteractionOverviewNode(name=name, kind=n.get("kind", "InteractionUse"), description=n.get("description", ""))  # type: ignore
+        _apply_node_meta(node, n_raw if isinstance(n_raw, dict) else n)
+        state.add_node(node)
+    for f_raw in spec.get("flows", spec.get("relations", [])):
+        f = parse_activity_flow(f_raw)
+        src = state.find_in(state.overview_nodes, f.get("source", ""))
+        tgt = state.find_in(state.overview_nodes, f.get("target", ""))
+        if src and tgt:
+            g = str(f.get("guard", "")).strip()
+            state.add_relation(RelationModel(source_id=src.id, target_id=tgt.id, type="ControlFlow", name=g, guard_condition=g))
+
+
+def _populate_timing(spec: dict[str, Any], warnings: list[str]) -> None:
+    for lf_raw in spec.get("lifelines", []):
+        lf = parse_timing_lifeline(lf_raw)
+        name = (lf.get("name") or "").strip()
+        if not name or state.find_in(state.timing_lifelines, name):
+            continue
+        node = TimingLifelineNode(
+            name=name,
+            kind=lf.get("kind", "StateLifeline"),  # type: ignore
+            states=list(lf.get("states", [])),
+            timeline=list(lf.get("timeline", [])),
+            description=lf.get("description", ""),
+        )
+        _apply_node_meta(node, lf_raw if isinstance(lf_raw, dict) else lf)
+        state.add_node(node)
+    for m_raw in spec.get("messages", []):
+        if isinstance(m_raw, str) and m_raw.strip():
+            state.timing_messages.append({"name": m_raw.strip()})
+        elif isinstance(m_raw, dict) and m_raw.get("name"):
+            state.timing_messages.append(dict(m_raw))
+
+
+def _populate_profile(spec: dict[str, Any], warnings: list[str]) -> None:
+    parsed = [(n_raw, parse_profile_node(n_raw)) for n_raw in spec.get("nodes", spec.get("elements", []))]
+    for n_raw, n in parsed:
+        name = (n.get("name") or "").strip()
+        if not name or state.find_in(state.profile_nodes, name):
+            continue
+        node = ProfileElementNode(
+            name=name,
+            kind=n.get("kind", "Stereotype"),  # type: ignore
+            attributes=list(n.get("attributes", [])),
+            description=n.get("description", ""),
+        )
+        _apply_node_meta(node, n_raw if isinstance(n_raw, dict) else n)
+        state.add_node(node)
+    for _, n in parsed:
+        if n.get("name") and n.get("parent"):
+            ch = state.find_in(state.profile_nodes, n["name"])
+            par = state.find_in(state.profile_nodes, str(n["parent"]).strip())
+            if ch and par and not _creates_parent_cycle(state.profile_nodes, "parent_id", ch.id, par.id):
+                ch.parent_id = par.id
+    for r_raw in spec.get("relations", []):
+        r = parse_class_relation(r_raw)
+        src = state.find_in(state.profile_nodes, r.get("source", ""))
+        tgt = state.find_in(state.profile_nodes, r.get("target", ""))
+        if src and tgt:
+            rtype = "Generalization" if r.get("type") == "Generalization" else "Extension"
+            state.add_relation(RelationModel(source_id=src.id, target_id=tgt.id, type=rtype, name=r.get("name", "")))
+
+
+def _populate_dfd(spec: dict[str, Any], warnings: list[str]) -> None:
+    # Accept either unified 'nodes' list or grouped 'entities'/'processes'/'data_stores'
+    all_raw: list[tuple[Any, str]] = [(x, "") for x in spec.get("nodes", [])]
+    all_raw += [(x, "ExternalEntity") for x in spec.get("entities", spec.get("external_entities", []))]
+    all_raw += [(x, "Process") for x in spec.get("processes", [])]
+    all_raw += [(x, "DataStore") for x in spec.get("data_stores", spec.get("stores", []))]
+
+    for raw_item, forced_kind in all_raw:
+        n = parse_dfd_node(raw_item)
+        name = (n.get("name") or "").strip()
+        if not name or state.find_in(state.dfd_nodes, name):
+            continue
+        kind = forced_kind or n.get("kind", "Process")
+        node = DFDElementNode(
+            name=name,
+            kind=kind,  # type: ignore
+            df_id=str(n.get("df_id", "")).strip(),
+            location=str(n.get("location", "")).strip(),
+            description=n.get("description", ""),
+        )
+        _apply_node_meta(node, raw_item if isinstance(raw_item, dict) else n)
+        state.add_node(node)
+
+    for f_raw in spec.get("flows", spec.get("relations", [])):
+        f = parse_dfd_flow(f_raw)
+        src = state.find_in(state.dfd_nodes, f.get("source", ""))
+        tgt = state.find_in(state.dfd_nodes, f.get("target", ""))
+        if src and tgt:
+            state.add_relation(
+                RelationModel(
+                    source_id=src.id,
+                    target_id=tgt.id,
+                    type="DataFlow",
+                    name=str(f.get("name", "")).strip(),
+                    bidirectional=bool(f.get("bidirectional", False)),
+                )
+            )
+        elif f.get("source") or f.get("target"):
+            warnings.append(f"Skipped DFD flow: {f.get('source')} -> {f.get('target')}")
+
+
 def _encode_png_image_content(png_path: str, max_width: int = 1024) -> Any:
     """Load PNG from disk, optionally downscale to <= max_width px, and return MCP ImageContent."""
     from mcp.types import ImageContent
@@ -854,9 +1305,12 @@ def _maybe_attach_vision(text: str, bridge: Optional[dict[str, Any]], diagram_na
 
 def _state_has_elements() -> bool:
     return bool(
-        state.classes or state.packages or state.entities or state.actors or state.use_cases
+        state.classes or state.packages or state.entities or state.db_views
+        or state.db_procedures or state.db_sequences or state.actors or state.use_cases
         or state.states or state.activity_nodes or state.deployment_nodes or state.components
-        or state.seq_lifelines or state.raw_elements or state.raw_connectors
+        or state.seq_lifelines or state.objects or state.package_nodes or state.composite_nodes
+        or state.comm_participants or state.overview_nodes or state.timing_lifelines
+        or state.profile_nodes or state.dfd_nodes or state.raw_elements or state.raw_connectors
     )
 
 
@@ -941,38 +1395,65 @@ def _sync_or_export(
 style_memory = StyleMemory()
 arch_graph = ArchitectureKnowledgeGraph()
 
-DSL_GUIDE_TEXT = """# MCP Visual Paradigm — Compact 1-Line DSL Reference
+DSL_GUIDE_TEXT = """# MCP Visual Paradigm — Compact 1-Line DSL Reference (14 UML 2.5 + Full ERD + DFD)
 
 Pass these shorthands directly inside `build_diagram(diagram_type, spec)`:
 
 - **class**:
   packages: ["Client", {"name": "pages", "parent": "Client"}]
-  classes: [{name, package, is_interface, is_abstract, attributes: ["- id: UUID"], methods: ["+ run(x: int): void"]}]
-  relations: ["Order *-- 1..* OrderItem", "Cart o-- 0..* Item", "Sub --|> Base", "Impl ..|> IFace", "A ..> B <<use>>"]
-- **erd**:
-  entities: [{name: "orders", columns: ["id: int4 PK", "user_id: int4 FK NOT NULL", "total: numeric(15, 2) NOT NULL", "code: varchar(50) UNIQUE"]}]
-  relations: ["users 1:N orders"]
+  classes: [{name, package, element_type: "Class|Interface|Enumeration|DataType|Signal", literals: ["PAID"], template_params: ["T"], attributes: ["- id: UUID = gen() {readonly}"], methods: ["+ run(out ok: bool): void {abstract}"]}]
+  relations: ["Order *-- 1..* OrderItem", "Cart o-- 0..* Item", "Sub --|> Base", "Impl ..|> IFace", "A ..> B <<use>>", "PkgA ..> PkgB <<import>>"]
+- **erd** (Conceptual / Logical / Physical):
+  erd_options: {data_model: "physical|logical|conceptual", show_column_types: true, show_triggers: true}
+  entities: [{name: "order_items", columns: ["order_id: int4 PK FK", "product_id: int4 PK FK", "qty: int4 NOT NULL DEFAULT 1 CHECK(qty > 0)"], indexes: ["idx_prod (product_id) UNIQUE"], triggers: ["trg_audit AFTER INSERT : ..."]}]
+  views: [{name: "v_active_orders", sql: "SELECT ...", columns: ["id: int4", "total: numeric(12,2)"]}]
+  procedures: [{name: "sp_recalc", params: ["IN order_id INT"], statement: "..."}]
+  sequences: [{name: "seq_orders", start_with: "1000", increment_by: "1"}]
+  relations: ["users 1:N orders [identifying, on_delete=CASCADE] : places"]
 - **use_case**:
   actors: ["Accountant"], use_cases: ["PayDividends"], system_boundary: {name: "System", use_cases: [...]}
   relations: ["Accountant -- PayDividends", "PayDividends ..> Audit <<include>>", "Filter ..> PayDividends <<extend: Filter data>>", "SubUC --|> BaseUC"]
-- **state**:
-  states: ["Init [initial]", "Active", "Main @Active (entry: load)", "Done [final]"]
-  transitions: ["Init -> Active : login [valid]"]
-- **activity**:
-  partitions: ["User", "API"], nodes: ["Start [initial] @User", "Valid? [decision] @API", "End [final] @User"]
+- **state** (all 14 UML 2.5 vertex types):
+  states: ["Init [initial]", "Draft", "Valid? [choice]", "J [junction]", "Active", "In [entry] @Active", "H [h] @Active", "F [fork] @Active", "Pack @Active (entry: load)", "Jn [join] @Active", "Out [exit] @Active", "Ship [submachine]", "Abort [terminate]", "Done [final]"]
+  transitions: ["Draft -> Valid? : submit [valid] / notify()"]
+- **activity** (all 15 UML 2.5 node types):
+  partitions: ["User", "API"], nodes: ["Start [initial] @User", "Wait 5m [timer] @API", "Notify [signal] @API", "Order [object]", "DB [datastore]", "Valid? [decision] @API", "End [final] @User"]
   flows: ["Valid? -> End [yes]"]
 - **deployment**:
-  nodes: ["Client PC [device]", "App Server [device]", ".NET 8 [env] @App Server"]
-  artifacts: ["index.html @Client PC", "api.dll @.NET 8"]
-  paths: ["Client PC -- App Server : HTTPS (Port 443)"]
+  nodes: ["Client PC [device]", "App Server [device]", ".NET 8 [env] @App Server", "appsettings.json [spec] @.NET 8"]
+  artifacts: ["api.dll @.NET 8"], paths: ["Client PC -- App Server : HTTPS (443)"]
 - **component**:
-  components: ["Web [package]", "api @Web", "REST API [interface]", "Backend [package]", "Controllers @Backend"]
+  components: ["Web [package]", "api @Web (ports: HTTP)", "REST API [interface]", "Backend [package]", "Controllers @Backend"]
   relations: ["api ..> REST API : HTTPS/JSON", "Controllers ..|> REST API", "api ..> models <<use>>"]
-- **sequence**:
+- **sequence** (all 12 CombinedFragment operators + Async/Destroy):
   lifelines: ["User [actor]", "LoginPage", "AuthController"]
-  messages: ["User -> LoginPage : submit()", "AuthController --> LoginPage : JWT"]
-  fragments: [{operator: "alt", operands: [{guard: "[ok]", messages: [...]}]}]
-- **notes** (any diagram): ["Comment"] or [{text: "...", attached_to: "AuthController"}]
+  messages: ["User -> LoginPage : submit()", "AuthController ->> Audit : logAsync()", "AuthController --> LoginPage : JWT", "AuthController ->x Session : destroy()"]
+  fragments: [{operator: "alt|opt|loop|par|break|critical|neg|assert|strict|seq|ignore|consider", operands: [{guard: "[ok]", messages: [...]}]}]
+- **object**:
+  objects: ["order1 : Order (total = 1500, status = 'paid')", "item1 : OrderItem (qty = 2)"]
+  links: ["order1 -- item1 : items"]
+- **package**:
+  packages: ["Enterprise [model]", "Billing [subsystem] @Enterprise", "Web @Enterprise"]
+  relations: ["Web ..> Billing <<import>>"]
+- **composite_structure**:
+  nodes: ["Car [structured]", "engine : Engine [1] @Car", "wheels : Wheel [4] @Car", "fuelIn [port] @Car"]
+  connectors: ["fuelIn -- engine : fuel", "engine -- wheels : drive"]
+- **communication**:
+  participants: ["Customer [actor]", "OrderUI", "OrderService"]
+  messages: ["Customer -> OrderUI : 1: submitOrder()", "OrderUI -> OrderService : 1.1: create()"]
+- **interaction_overview**:
+  nodes: ["Start [initial]", "sd Authenticate [ref]", "Valid? [decision]", "sd Checkout [ref]", "End [final]"]
+  flows: ["Start -> sd Authenticate", "sd Authenticate -> Valid?", "Valid? -> sd Checkout [ok]", "sd Checkout -> End"]
+- **timing**:
+  lifelines: ["Order [state]: Idle, Pending, Paid @ 0s=Idle, 10s=Pending, 25s=Paid"]
+  messages: ["pay()"]
+- **profile**:
+  nodes: ["Class [metaclass]", "CloudProfile [profile]", "Microservice [stereotype] @CloudProfile (tier: String, replicas: int)"]
+  relations: ["Microservice ..> Class"]
+- **dfd** (Data Flow Diagram — Yourdon / Gane & Sarson):
+  nodes: ["Customer [entity] (E1)", "Receive Order [process] (1.0 | API Gateway)", "Orders DB [store] (1)"]
+  flows: ["Customer -> Receive Order : Order Request", "Receive Order <-> Orders DB : Save / Read"]
+- **notes & constraints** (any diagram): notes: ["Comment"], constraints: [{expression: "{xor}", targets: ["A", "B"]}]
 - **styling & universal VP objects** (any diagram): read `vp://styling-guide` or call `vp_catalog(...)`.
 """
 
@@ -1126,6 +1607,22 @@ def build_diagram(
             _populate_components(spec, warnings)
         elif canonical == "SequenceDiagram":
             _populate_sequence(spec, warnings)
+        elif canonical == "ObjectDiagram":
+            _populate_objects(spec, warnings)
+        elif canonical == "PackageDiagram":
+            _populate_package_diagram(spec, warnings)
+        elif canonical == "CompositeStructureDiagram":
+            _populate_composite(spec, warnings)
+        elif canonical == "CommunicationDiagram":
+            _populate_communication(spec, warnings)
+        elif canonical == "InteractionOverviewDiagram":
+            _populate_overview(spec, warnings)
+        elif canonical == "TimingDiagram":
+            _populate_timing(spec, warnings)
+        elif canonical == "ProfileDiagram":
+            _populate_profile(spec, warnings)
+        elif canonical == "DataFlowDiagram":
+            _populate_dfd(spec, warnings)
         elif canonical == "Batch":
             _populate_classes(spec, warnings)
             _populate_erd(spec, warnings)
@@ -1135,7 +1632,16 @@ def build_diagram(
             _populate_deployment(spec, warnings)
             _populate_components(spec, warnings)
             _populate_sequence(spec, warnings)
+            _populate_objects(spec, warnings)
+            _populate_package_diagram(spec, warnings)
+            _populate_composite(spec, warnings)
+            _populate_communication(spec, warnings)
+            _populate_overview(spec, warnings)
+            _populate_timing(spec, warnings)
+            _populate_profile(spec, warnings)
+            _populate_dfd(spec, warnings)
         _populate_universal_extras(canonical, spec)
+        _populate_constraints(spec)
         _populate_notes(spec)
 
         lint_report = ArchitectureLinter(state).lint(auto_fix=True)
@@ -1626,15 +2132,19 @@ def export_diagram(
 
 def get_blueprint(
     diagram_type: Annotated[
-        Literal["class", "erd", "use_case", "state", "activity", "deployment", "component", "sequence"],
-        Field(description="Diagram type to fetch a canonical reference JSON specification for."),
+        Literal[
+            "class", "erd", "use_case", "state", "activity", "deployment", "component", "sequence",
+            "object", "package", "composite_structure", "communication", "interaction_overview",
+            "timing", "profile", "dfd",
+        ],
+        Field(description="Diagram type to fetch a canonical reference JSON specification for (all 14 UML 2.5 + ERD + DFD)."),
     ],
     domain: Annotated[
         str,
         Field(description="Example domain theme used for sample entity names (default 'enterprise')."),
     ] = "enterprise",
 ) -> str:
-    """Return a canonical example JSON specification for any of the 8 supported UML/ERD diagram types.
+    """Return a canonical example JSON specification for any of the 16 supported UML 2.5, ERD, and DFD diagram types.
 
     Use when you need a complete reference payload for `build_diagram`; read the `vp://dsl-guide` resource instead for compact 1-line syntax shorthands.
     Read-only in-memory lookup with no side effects or Visual Paradigm dependency. Returns formatted JSON ready to adapt for `build_diagram`.
