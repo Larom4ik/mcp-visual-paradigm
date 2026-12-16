@@ -5,6 +5,7 @@ import com.vp.plugin.diagram.IConnectorUIModel;
 import com.vp.plugin.diagram.IDiagramElement;
 import com.vp.plugin.diagram.IDiagramUIModel;
 import com.vp.plugin.diagram.IShapeUIModel;
+import com.vp.plugin.diagram.shape.IImageShapeUIModel;
 import com.vp.plugin.diagram.format.IDiagramElementLineModel;
 import com.vp.plugin.diagram.format.IElementFont;
 import com.vp.plugin.diagram.format.IFillColor;
@@ -15,6 +16,9 @@ import com.vp.plugin.diagram.property.IDiagramElementProperty;
 import com.vp.plugin.diagram.property.IDiagramProperty;
 
 import java.awt.Color;
+import java.awt.Image;
+import java.io.File;
+import javax.imageio.ImageIO;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -211,9 +215,22 @@ public final class StyleEngine {
                 String p = SimpleJson.str(style, "image_path", "");
                 if (!p.isEmpty()) {
                     try {
-                        shape.setDisplayImagePath(p);
-                        if (!style.containsKey("presentation")) {
-                            shape.setPresentationOption(IShapeUIModel.PRESENTATION_OPTION_IMAGE);
+                        if (shape instanceof IImageShapeUIModel) {
+                            IImageShapeUIModel imgShape = (IImageShapeUIModel) shape;
+                            File f = new File(p);
+                            if (f.isFile()) {
+                                Image loaded = ImageIO.read(f);
+                                if (loaded != null) {
+                                    imgShape.setImage(loaded);
+                                    imgShape.setImagePath(p);
+                                    imgShape.setScaling(IImageShapeUIModel.FIT_TO_SHAPE);
+                                }
+                            }
+                        } else {
+                            shape.setDisplayImagePath(p);
+                            if (!style.containsKey("presentation")) {
+                                shape.setPresentationOption(IShapeUIModel.PRESENTATION_OPTION_IMAGE);
+                            }
                         }
                     } catch (Throwable ex) {
                         addWarning(warnings, "image_path: " + ex.getMessage());

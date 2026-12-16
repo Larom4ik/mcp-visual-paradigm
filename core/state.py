@@ -113,6 +113,7 @@ class ProjectState:
             self.element_styles: dict[str, dict[str, dict[str, Any]]] = {}
             self.raw_elements: dict[str, list[dict[str, Any]]] = {}
             self.raw_connectors: dict[str, list[dict[str, Any]]] = {}
+            self.business_diagrams: dict[str, dict[str, Any]] = {}
             self.relations: list[RelationModel] = []
             self._snapshots: list[tuple[str, dict[str, Any]]] = []
             self._initialized = True
@@ -128,7 +129,7 @@ class ProjectState:
             "timing_lifelines", "timing_messages", "profile_nodes", "dfd_nodes",
             "constraints", "notes", "system_boundary", "diagram_names",
             "diagram_styles", "element_styles", "raw_elements", "raw_connectors",
-            "relations",
+            "business_diagrams", "relations",
         )
 
     def snapshot(self, label: str = "") -> int:
@@ -169,6 +170,12 @@ class ProjectState:
         with self._lock:
             if diag_type and name:
                 self.diagram_names[diag_type] = name.strip()
+
+    def set_business_diagram(self, diag_type: str, payload: dict[str, Any]) -> None:
+        """Store a normalized Business Design diagram payload (BPMN, ArchiMate, EPC, OrgChart, etc.)."""
+        with self._lock:
+            if diag_type and isinstance(payload, dict):
+                self.business_diagrams[diag_type] = payload
 
     # ---------------------------------------------------------
     # Core State Modification Methods

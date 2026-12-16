@@ -16,3 +16,5 @@ plugin/dist/
 dist/
 build/
 *.egg-info/
+tests/
+.pytest_cache/

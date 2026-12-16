@@ -42,7 +42,7 @@ import java.util.concurrent.ThreadFactory;
 public class MCPSyncServer {
 
     public static final int DEFAULT_PORT = 19842;
-    public static final String PROTOCOL_VERSION = "2.1";
+    public static final String PROTOCOL_VERSION = "2.2";
     private static final int MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MB
     private static final int MAX_LINE_BYTES = 8192;
     private static final int MAX_HEADERS = 64;

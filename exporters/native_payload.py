@@ -850,6 +850,20 @@ def build_native_render_payload(
             "notes": _collect_notes(state, set(state.dfd_nodes.keys()), placements),
         })
 
+    # 17. Business Design Diagrams (BPMN 2.0, ArchiMate 3.x / VSM, EPC, Process Map, Org Chart, Decision Model/Table, BMM / Rules)
+    for b_type, b_payload in state.business_diagrams.items():
+        if wanted is not None and b_type.lower() not in wanted:
+            continue
+        b_diag = dict(b_payload)
+        b_diag["type"] = b_type
+        b_diag["name"] = state.diagram_names.get(b_type, b_diag.get("name", b_type))
+        b_diag["layout"] = "route_only" if layout == "auto" else layout
+        b_diag["connector_style"] = connector_style
+        b_diag["replace"] = replace
+        if b_type == "DTBDecisionTableEditorDiagram":
+            b_diag["layout"] = "none"
+        diagrams.append(b_diag)
+
     # Attach universal styles, constraints, and raw elements to all populated diagrams
     emitted_types = set()
     all_constraints_out = [
