@@ -16,6 +16,10 @@ import com.vp.plugin.model.factory.IModelElementFactory;
 import com.vp.plugin.model.property.IModelProperty;
 
 import java.awt.Color;
+import java.awt.Image;
+import java.awt.Point;
+import java.io.File;
+import javax.imageio.ImageIO;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -338,6 +342,43 @@ public final class UniversalModelEngine {
         if (targetType == Color.class) {
             Color c = StyleEngine.parseColor(val);
             return c != null ? c : COERCE_FAILED;
+        }
+        if (targetType == Image.class && val instanceof String) {
+            String path = ((String) val).trim();
+            if (!path.isEmpty()) {
+                try {
+                    File imgFile = new File(path);
+                    if (imgFile.isFile()) {
+                        Image img = ImageIO.read(imgFile);
+                        if (img != null) return img;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            return COERCE_FAILED;
+        }
+        if (targetType == Point[].class && val instanceof List) {
+            List<?> list = (List<?>) val;
+            List<Point> pts = new ArrayList<Point>();
+            for (Object item : list) {
+                if (item instanceof List && ((List<?>) item).size() >= 2) {
+                    Object xv = ((List<?>) item).get(0);
+                    Object yv = ((List<?>) item).get(1);
+                    if (xv instanceof Number && yv instanceof Number) {
+                        pts.add(new Point(((Number) xv).intValue(), ((Number) yv).intValue()));
+                    }
+                } else if (item instanceof Map) {
+                    Map<?, ?> pm = (Map<?, ?>) item;
+                    Object xv = pm.get("x");
+                    Object yv = pm.get("y");
+                    if (xv instanceof Number && yv instanceof Number) {
+                        pts.add(new Point(((Number) xv).intValue(), ((Number) yv).intValue()));
+                    }
+                }
+            }
+            if (!pts.isEmpty()) {
+                return pts.toArray(new Point[pts.size()]);
+            }
+            return COERCE_FAILED;
         }
         if (targetType.isEnum()) {
             String s = String.valueOf(val).trim();

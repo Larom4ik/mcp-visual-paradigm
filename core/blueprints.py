@@ -525,9 +525,36 @@ def get_dfd_blueprint() -> Dict[str, Any]:
 
 
 def get_architecture_blueprint(diagram_type: str, domain: str = "enterprise") -> Dict[str, Any]:
-    """Retrieve the canonical golden specification blueprint for any of the 16 System Design diagram types."""
-    norm = (diagram_type or "class").strip().lower().replace("_", "").replace(" ", "").replace("-", "")
-    if "object" in norm:
+    """Retrieve the canonical golden specification blueprint for any System Design or Business Design diagram type."""
+    from core.business_design import BUSINESS_BLUEPRINTS
+
+    raw_key = (diagram_type or "class").strip().lower().replace("-", "_").replace(" ", "_")
+    if raw_key in BUSINESS_BLUEPRINTS:
+        bp = dict(BUSINESS_BLUEPRINTS[raw_key])
+        if domain and domain.strip() and domain.strip().lower() != "enterprise":
+            bp["domain"] = domain.strip()
+        return bp
+
+    norm = raw_key.replace("_", "")
+    if "bpmn" in norm or "businessprocess" in norm:
+        bp = dict(BUSINESS_BLUEPRINTS["bpmn"])
+    elif "vsm" in norm or "valuestream" in norm:
+        bp = dict(BUSINESS_BLUEPRINTS["vsm"])
+    elif "archimate" in norm:
+        bp = dict(BUSINESS_BLUEPRINTS["archimate"])
+    elif "epc" in norm:
+        bp = dict(BUSINESS_BLUEPRINTS["epc"])
+    elif "processmap" in norm:
+        bp = dict(BUSINESS_BLUEPRINTS["process_map"])
+    elif "orgchart" in norm or "organization" in norm:
+        bp = dict(BUSINESS_BLUEPRINTS["org_chart"])
+    elif "decisiontable" in norm:
+        bp = dict(BUSINESS_BLUEPRINTS["decision_table"])
+    elif "decision" in norm or "dmn" in norm:
+        bp = dict(BUSINESS_BLUEPRINTS["decision_model"])
+    elif "bmm" in norm or "motivation" in norm or "businessrule" in norm:
+        bp = dict(BUSINESS_BLUEPRINTS["bmm"])
+    elif "object" in norm:
         bp = get_object_diagram_blueprint()
     elif "package" in norm:
         bp = get_package_diagram_blueprint()

@@ -536,6 +536,22 @@ public final class NativeDiagramRenderer {
             hasContainerNesting = SystemDesignRenderer.renderProfileDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle, warnings);
         } else if ("DataFlowDiagram".equalsIgnoreCase(dType)) {
             hasContainerNesting = SystemDesignRenderer.renderDataFlowDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle, warnings);
+        } else if ("BusinessProcessDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = BusinessDesignRenderer.renderBpmnDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle, warnings);
+        } else if ("ArchiMateDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = BusinessDesignRenderer.renderArchiMateDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle, warnings);
+        } else if ("EPCDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = BusinessDesignRenderer.renderEpcDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle, warnings);
+        } else if ("ProcessMapDiagram".equalsIgnoreCase(dType) || "PMProcessMap".equalsIgnoreCase(dType)) {
+            hasContainerNesting = BusinessDesignRenderer.renderProcessMapDiagram(dm, diagram, spec, modelById, shapeById, parentById, vpConnStyle, warnings);
+        } else if ("OrganizationChart".equalsIgnoreCase(dType)) {
+            hasContainerNesting = BusinessDesignRenderer.renderOrgChartDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle, warnings);
+        } else if ("DecisionModelDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = BusinessDesignRenderer.renderDecisionModelDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle, warnings);
+        } else if ("DTBDecisionTableEditorDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = BusinessDesignRenderer.renderDecisionTableDiagram(dm, diagram, spec, modelById, shapeById, warnings);
+        } else if ("BusinessMotivationModelDiagram".equalsIgnoreCase(dType)) {
+            hasContainerNesting = BusinessDesignRenderer.renderBmmDiagram(dm, diagram, spec, modelById, shapeById, vpConnStyle, warnings);
         }
 
         // Render universal raw VP elements/connectors (any of the 1,318 openapi.jar types)
@@ -588,7 +604,8 @@ public final class NativeDiagramRenderer {
         String[] itemLists = new String[] {
                 "packages", "classes", "entities", "views", "procedures", "sequences",
                 "actors", "use_cases", "states", "partitions", "nodes", "artifacts",
-                "components", "interfaces", "ports", "objects", "participants", "lifelines", "notes"
+                "components", "interfaces", "ports", "objects", "participants", "lifelines", "notes",
+                "pools", "lanes", "elements", "units", "processes", "decisions", "rule_families", "rules"
         };
         for (String listKey : itemLists) {
             List<Map<String, Object>> items = SimpleJson.listOfMaps(spec, listKey);

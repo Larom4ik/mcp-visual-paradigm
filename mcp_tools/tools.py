@@ -263,6 +263,8 @@ def _norm_diagram_type(dtype: str, vp_diagram_type: str = "") -> str:
         "dfd": "DataFlowDiagram", "data_flow": "DataFlowDiagram", "dataflow": "DataFlowDiagram", "dataflowdiagram": "DataFlowDiagram",
         "batch": "Batch", "all": "Batch",
     }
+    from core.business_design import BUSINESS_DIAGRAM_ALIASES
+    mapping.update(BUSINESS_DIAGRAM_ALIASES)
     if norm in mapping:
         return mapping[norm]
     if norm == "raw" and vp_diagram_type and vp_diagram_type.strip():
@@ -271,8 +273,10 @@ def _norm_diagram_type(dtype: str, vp_diagram_type: str = "") -> str:
     if raw and raw[0].isupper() and any(raw.endswith(sfx) for sfx in ("Diagram", "Chart", "Canvas", "Map", "Analysis", "Matrix", "Model")):
         return raw
     raise ValueError(
-        f"Unknown diagram_type '{dtype}'. Use one of: class, erd, use_case, state, activity, deployment, component, sequence, "
-        "object, package, composite_structure, communication, interaction_overview, timing, profile, dfd, batch, or 'raw'."
+        f"Unknown diagram_type '{dtype}'. Use System Design (class, erd, use_case, state, activity, deployment, component, sequence, "
+        "object, package, composite_structure, communication, interaction_overview, timing, profile, dfd), "
+        "Business Design (bpmn, archimate, vsm, epc, process_map, org_chart, decision_model, decision_table, bmm, business_rules), "
+        "'batch', or 'raw'."
     )
 
 
@@ -1453,6 +1457,19 @@ Pass these shorthands directly inside `build_diagram(diagram_type, spec)`:
 - **dfd** (Data Flow Diagram — Yourdon / Gane & Sarson):
   nodes: ["Customer [entity] (E1)", "Receive Order [process] (1.0 | API Gateway)", "Orders DB [store] (1)"]
   flows: ["Customer -> Receive Order : Order Request", "Receive Order <-> Orders DB : Save / Read"]
+- **bpmn** (BPMN 2.0 Business Process):
+  pools: ["Customer [blackbox]", {"name": "Company", "lanes": ["Sales", "Warehouse"]}]
+  nodes: ["Order Received [start:message] @Sales", "Check Stock [service] @Sales", "In Stock? [xor] @Sales", "Pack [user] @Warehouse", "Shipped [end:message] @Warehouse"]
+  flows: ["Customer ==> Order Received : Request", "Order Received -> Check Stock -> In Stock?", "In Stock? -> Pack [yes]", "In Stock? -> Notify [no / default]"]
+- **archimate** / **vsm** (ArchiMate 3.x & Value Stream Mapping):
+  elements: ["Goal [Goal]", "Capability [Capability]", "Actor [BusinessActor]", "Process [BusinessProcess]", "API [ApplicationService]", "Backend [ApplicationComponent]", "PostgreSQL [SystemSoftware]"]
+  relations: ["Process --|> Capability [Realization]", "API -> Process [Serving]", "Backend -> Data [Access:rw]"]
+- **epc**: nodes: ["Order Received [event]", "Verify [function]", "OK? [xor]", "Sales [role]", "ERP [system]"], flows: ["Order Received -> Verify -> OK?", "Sales -- Verify [org]", "ERP ..> Verify [info]"]
+- **process_map**: processes: ["Governance [management]", "Order Fulfillment [core]", "IT Ops [support]"], links: ["Order Fulfillment -> Billing"]
+- **org_chart**: units: ["CEO", "CTO [Engineering] @CEO", "CFO [Finance] @CEO", "Backend Lead @CTO"]
+- **decision_model**: decisions: ["Approve Payout"], rule_families: ["Tax Rules : Residency, Income => Rate"], relations: ["Tax Rules -> Approve Payout [rule_family]"]
+- **decision_table**: conditions: ["Residency", "Profit > 0"], actions: ["Rate", "Status"], rules: ["R1: Resident | Yes => 13% | Approve"]
+- **bmm** / **business_rules**: elements: ["Zero Errors [Vision]", "Automate [Mission]", "Compliance [Goal]", "Web App [Strategy]", "RBAC [Policy]"], rules: ["BR-01: Payout cannot precede accrual"], relations: ["Automate -> Zero Errors : realizes"]
 - **notes & constraints** (any diagram): notes: ["Comment"], constraints: [{expression: "{xor}", targets: ["A", "B"]}]
 - **styling & universal VP objects** (any diagram): read `vp://styling-guide` or call `vp_catalog(...)`.
 """
@@ -1530,7 +1547,7 @@ def read_requirements(
 def build_diagram(
     diagram_type: Annotated[
         str,
-        Field(description="Target diagram type: 'class', 'erd', 'use_case', 'state', 'activity', 'deployment', 'component', 'sequence', 'batch', 'raw' (with spec['vp_diagram_type']), or any VP diagram type name from vp_catalog(scope='diagrams')."),
+        Field(description="Target diagram type: System Design ('class', 'erd', 'use_case', 'state', 'activity', 'deployment', 'component', 'sequence', 'object', 'package', 'composite_structure', 'communication', 'interaction_overview', 'timing', 'profile', 'dfd'), Business Design ('bpmn', 'archimate', 'vsm', 'epc', 'process_map', 'org_chart', 'decision_model', 'decision_table', 'bmm', 'business_rules'), 'batch', 'raw' (with spec['vp_diagram_type']), or any VP diagram type from vp_catalog(scope='diagrams')."),
     ],
     spec: Annotated[
         dict[str, Any],
@@ -1640,6 +1657,18 @@ def build_diagram(
             _populate_timing(spec, warnings)
             _populate_profile(spec, warnings)
             _populate_dfd(spec, warnings)
+            from core.business_design import BUSINESS_DIAGRAM_ALIASES, parse_business_spec
+            for b_key, b_canon in BUSINESS_DIAGRAM_ALIASES.items():
+                if b_key in spec and isinstance(spec[b_key], dict):
+                    b_payload, b_warn = parse_business_spec(b_canon, b_key, spec[b_key])
+                    state.set_business_diagram(b_canon, b_payload)
+                    warnings.extend(b_warn)
+        else:
+            from core.business_design import BUSINESS_CANONICAL_TYPES, parse_business_spec
+            if canonical in BUSINESS_CANONICAL_TYPES:
+                b_payload, b_warn = parse_business_spec(canonical, diagram_type, spec)
+                state.set_business_diagram(canonical, b_payload)
+                warnings.extend(b_warn)
         _populate_universal_extras(canonical, spec)
         _populate_constraints(spec)
         _populate_notes(spec)
